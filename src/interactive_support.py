@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import uuid
 from typing import Any
@@ -516,8 +517,11 @@ def hydrate_summary_interactive_prompts(
     *,
     persist_conversation: bool = True,
     history_limit: int = 3,
+    wait_for_completion_seconds: float = 0.0,
+    cancel_event: Any = None,
+    on_frame: Any = None,
 ) -> dict[str, Any]:
-    """为单轮 summary 补充提取正文 XML 选项，并在需要时通过 hNvQHb 补齐 151/154 交互卡片。"""
+    """为单轮 summary 补充提取正文 XML 选项，通过 hNvQHb 补齐 151/154 卡片，并在 GFE ~270s 提前收口时自动跟进后台完结。"""
     import agx_cli as ga
 
     if not isinstance(summary, dict) or not summary:
@@ -533,14 +537,28 @@ def hydrate_summary_interactive_prompts(
 
     if cookie_str and needs_card_hydration(summary):
         cid = str(summary.get("conversationId") or "")
-        try:
-            turns = fetch_conversation_turns(cid, state, cookie_str, limit=history_limit, timeout=15)
-        except Exception:  # noqa: BLE001
-            turns = []
-        if turns:
-            target_turn: dict[str, Any] | None = None
-            want_resp = str(summary.get("responseId") or "")
-            want_req = str(summary.get("requestId") or "")
+        want_resp = str(summary.get("responseId") or "")
+        want_req = str(summary.get("requestId") or "")
+        phases = list(summary.get("phases") or [])
+        stream_cut_midflight = bool(
+            wait_for_completion_seconds > 0
+            and not raw_text.strip()
+            and not summary.get("errors")
+            and (want_req or want_resp)
+            and phases
+            and phases[-1] not in ga.TERMINAL_PHASES
+        )
+        poll_deadline = time.monotonic() + (float(wait_for_completion_seconds) if stream_cut_midflight else 0.0)
+        turns: list[dict[str, Any]] = []
+        target_turn: dict[str, Any] | None = None
+
+        while True:
+            try:
+                turns = fetch_conversation_turns(cid, state, cookie_str, limit=max(3, history_limit), timeout=15)
+            except Exception:  # noqa: BLE001
+                turns = []
+
+            target_turn = None
             for cand_t in reversed(turns):
                 if want_resp and cand_t.get("responseId") == want_resp:
                     target_turn = cand_t
@@ -548,9 +566,57 @@ def hydrate_summary_interactive_prompts(
                 if want_req and cand_t.get("requestId") == want_req:
                     target_turn = cand_t
                     break
-            if target_turn is None:
+            if target_turn is None and turns and not stream_cut_midflight:
                 target_turn = turns[-1]
 
+            if target_turn is not None:
+                t_thoughts = [str(x) for x in (target_turn.get("thoughts") or []) if x]
+                if t_thoughts:
+                    cur_th = list(summary.get("thoughts") or [])
+                    for th in t_thoughts:
+                        if th not in cur_th:
+                            cur_th.append(th)
+                    summary["thoughts"] = cur_th
+                    if on_frame is not None and stream_cut_midflight:
+                        try:
+                            on_frame(
+                                {
+                                    "conversationId": cid,
+                                    "requestId": str(target_turn.get("requestId") or want_req),
+                                    "responseId": str(target_turn.get("responseId") or want_resp),
+                                    "thoughts": cur_th,
+                                    "thought_headers": [],
+                                    "status_updates": [],
+                                    "text": str(target_turn.get("assistant_text") or ""),
+                                    "phase": "COMPLETED" if target_turn.get("assistant_text") else "STREAMING",
+                                    "errors": [],
+                                    "modelAttributionName": "",
+                                    "resolvedModeCategory": "",
+                                },
+                                {},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                has_done_payload = bool(
+                    (target_turn.get("assistant_text") or "").strip()
+                    or has_blocking_prompt(target_turn.get("interactive_prompts") or [])
+                )
+                if not stream_cut_midflight or has_done_payload:
+                    if stream_cut_midflight and has_done_payload and (not phases or phases[-1] not in ga.TERMINAL_PHASES):
+                        phases.append("COMPLETED")
+                        summary["phases"] = phases
+                    break
+
+            if not stream_cut_midflight or time.monotonic() >= poll_deadline:
+                break
+            if cancel_event is not None:
+                if cancel_event.wait(3.0):
+                    break
+            else:
+                time.sleep(3.0)
+
+        if target_turn is not None:
             card_prompts = [
                 p for p in (target_turn.get("interactive_prompts") or [])
                 if p.get("kind") in ("questionnaire", "action_card")

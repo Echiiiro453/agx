@@ -73,6 +73,7 @@ TUI_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/more", "为当前接续会话拉取更早的历史轮次（如 /more 100）"),
     ("/top", "滚动到当前对话历史最顶部"),
     ("/bottom", "滚动回当前对话最新底部并恢复自动跟随"),
+    ("/timeout", "查看或修改流式空闲超时秒数（默认 600，持续收到思考或正文期间自动续期）"),
     ("/mouse", "开关鼠标滚轮直接捕获（默认关闭以支持鼠标左键直接划选复制，触控板通过 1007 协议原生可滚）"),
     ("/new", "开启全新会话（保留模型、effort 与网关状态）"),
     ("/resume", "弹出 Gemini 网页历史会话选择面板（或传关键字/ID/分享链接）"),
@@ -1116,7 +1117,7 @@ class GeminiTuiApp:
         )
         self.thinking_mode: str = getattr(args, "think", "expanded") or "expanded"
         self.markdown_mode: str = getattr(args, "markdown", "auto") or "auto"
-        self.timeout: int = int(getattr(args, "timeout", 90) or 90)
+        self.timeout: int = int(getattr(args, "timeout", ga.DEFAULT_STREAM_TIMEOUT) or ga.DEFAULT_STREAM_TIMEOUT)
         self.allow_unauth: bool = bool(getattr(args, "allow_unauth", False))
 
         self.conv_id: str = str(getattr(args, "conversation_id", None) or "")
@@ -1609,10 +1610,12 @@ class GeminiTuiApp:
             return lead
         if self.is_streaming:
             glyph = SPINNER_FRAMES[self.spinner_idx % len(SPINNER_FRAMES)]
+            t_start = float((self.active_turn or {}).get("started_at") or time.monotonic())
+            elapsed_s = int(max(0.0, time.monotonic() - t_start))
             msg = (
-                f"{glyph} 生成中... 按 Esc 或 Ctrl+C 中断 (可继续 PgUp/Ctrl+O/Ctrl+G)"
-                if cols >= 76
-                else f"{glyph} 生成中... Esc/Ctrl+C 中断"
+                f"{glyph} 生成中 ({elapsed_s}s)... 按 Esc 或 Ctrl+C 中断 (活跃思考自动续期 · 空闲上限 {self.timeout}s)"
+                if cols >= 84
+                else f"{glyph} 生成中 ({elapsed_s}s)... Esc/Ctrl+C 中断"
             )
             lead: StyleAndTextTuples = [
                 ("class:composer.border.busy", "╭─ "),
@@ -2604,7 +2607,7 @@ class GeminiTuiApp:
             else:
                 err_msgs.append(str(err))
         if result.get("timed_out"):
-            err_msgs.append(f"请求达到 {self.timeout}s 超时限制")
+            err_msgs.append(f"流式连接连续 {self.timeout}s 无新帧响应超时（可用 /timeout <秒数> 调大）")
         if not result.get("ok") and not result.get("cancelled") and not err_msgs:
             detail = str(result.get("stderr_text") or result.get("raw_preview") or f"HTTP {result.get('http_status') or '无'}")
             err_msgs.append(detail[:260])
@@ -3011,6 +3014,22 @@ class GeminiTuiApp:
             if loop is not None:
                 self.flash(f"正在拉取最近 {want_limit} 轮更早的历史对话…")
                 loop.create_task(self._async_load_conversation(self.conv_id, history_limit=want_limit, jump_to_top=True))
+            return True
+
+        if cmd_l == "/timeout":
+            if not arg or not arg.strip():
+                self.add_notice(
+                    "流式空闲超时设置",
+                    [f"当前空闲超时: {self.timeout}s（持续收到思考或正文帧期间自动续期；可用 `/timeout 1200` 热修改）"],
+                    level="info",
+                )
+                return True
+            if not arg.strip().isdigit():
+                self.add_notice("无效秒数", ["请传入整数秒数（范围 15 ~ 7200，例如 `/timeout 1200`）。"], level="warn")
+                return True
+            self.timeout = max(15, min(int(arg.strip()), 7200))
+            self.flash(f"流式空闲超时已更新 -> {self.timeout}s（活跃输出自动续期）")
+            self.touch()
             return True
 
         if cmd_l == "/mouse":

@@ -39,7 +39,7 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 TASK_ID_RE = re.compile(r"^[a-z0-9_-]{8,64}$")
 TASK_TTL_SECONDS = 7 * 86400
-MAX_TIMEOUT_SECONDS = 1800
+MAX_TIMEOUT_SECONDS = 3600
 MIN_TIMEOUT_SECONDS = 30
 MAX_WAIT_SECONDS = 25.0
 
@@ -932,7 +932,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "effort": {"type": "string", "description": "可选：思考强度（auto / low / medium / high / max）"},
                 "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：Agent 子模式（remy 标准 / janus 设备操控 / vesper）"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：传输通道"},
-                "timeout": {"type": "integer", "minimum": 30, "maximum": 1800, "default": 600, "description": "后台任务最大流式超时秒数（默认 600）"},
+                "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "default": 600, "description": "后台任务流式空闲超时秒数（默认 600，持续收到思考或正文期间自动续期）"},
                 "wait_seconds": {"type": "number", "minimum": 0, "maximum": 25, "default": 0, "description": "可选：启动后短暂等待秒数（0 表示立即异步返回，>0 可让短任务一次拿结果）"},
             },
             "required": ["prompt"],
@@ -970,7 +970,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "effort": {"type": "string", "description": "可选：续聊时覆盖思考强度（auto / low / medium / high / max）"},
                 "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：覆盖 Agent 子模式"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：覆盖传输通道"},
-                "timeout": {"type": "integer", "minimum": 30, "maximum": 1800, "description": "可选：覆盖本轮超时秒数"},
+                "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "description": "可选：覆盖本轮流式空闲超时秒数"},
                 "wait_seconds": {"type": "number", "minimum": 0, "maximum": 25, "default": 0, "description": "可选：短暂等待秒数"},
             },
             "required": ["task_id"],

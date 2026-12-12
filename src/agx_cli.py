@@ -1224,6 +1224,11 @@ def _curl_cfg_escape(value: str) -> str:
     return cleaned.replace("\\", "\\\\").replace('"', '\\"')
 
 
+DEFAULT_STREAM_TIMEOUT = 600
+STREAM_CONNECT_TIMEOUT = 25
+MAX_STREAM_WALL_TIME = 3600
+
+
 def _build_curl_config(
     url: str,
     method: str = "GET",
@@ -1232,6 +1237,7 @@ def _build_curl_config(
     body_file: str | None = None,
     follow_redirects: bool = False,
     include_headers: bool = False,
+    connect_timeout: int | None = None,
     max_time: int | None = None,
     write_out: str | None = None,
 ) -> str:
@@ -1246,6 +1252,8 @@ def _build_curl_config(
         lines.append("location")
     if include_headers:
         lines.append("include")
+    if connect_timeout is not None:
+        lines.append(f"connect-timeout = {max(1, int(connect_timeout))}")
     if max_time is not None:
         lines.append(f"max-time = {int(max_time)}")
     if write_out is not None:
@@ -3259,7 +3267,18 @@ def _finalize_chat_turn(
         try:
             import interactive_support as _isup
 
-            return _isup.hydrate_summary_interactive_prompts(s, state, cookie_str, persist_conversation=True)
+            poll_budget = (
+                float(min(max(30, int(getattr(args, "timeout", DEFAULT_STREAM_TIMEOUT) or DEFAULT_STREAM_TIMEOUT)), 600))
+                if (not timed_out and (not http_status or http_status == "200"))
+                else 0.0
+            )
+            return _isup.hydrate_summary_interactive_prompts(
+                s,
+                state,
+                cookie_str,
+                persist_conversation=True,
+                wait_for_completion_seconds=poll_budget,
+            )
         except Exception:  # noqa: BLE001
             return s
 
@@ -3450,8 +3469,11 @@ def _stream_http_subscription(
     raw_mode: bool,
     live_printer: LiveStreamPrinter,
 ) -> tuple[str, str, list[dict[str, Any]], bool, str, bool]:
-    """流式读取方案 A HTTP 订阅响应（通过 0600 curl -K 配置与临时 body 文件，规避 ps 泄露与 ARG_MAX）。"""
+    """流式读取方案 A HTTP 订阅响应（滑动空闲看门狗：只要持续收到思考或正文帧即自动续期，不误杀长程 Deep Think）。"""
     marker = "\n__HTTP_STATUS__:"
+    idle_timeout = max(1, int(timeout or DEFAULT_STREAM_TIMEOUT))
+    curl_max_time = max(idle_timeout * 4, MAX_STREAM_WALL_TIME)
+    conn_to = min(STREAM_CONNECT_TIMEOUT, idle_timeout)
     with tempfile.TemporaryDirectory(prefix="agx_sub_") as tmpdir:
         os.chmod(tmpdir, 0o700)
         tdir = Path(tmpdir)
@@ -3461,7 +3483,8 @@ def _stream_http_subscription(
             method="POST",
             headers=headers,
             body_file=str(body_path),
-            max_time=timeout,
+            connect_timeout=conn_to,
+            max_time=curl_max_time,
             write_out=f"{marker}%{{http_code}}",
         )
         cfg_path = _write_temp_secret_bytes(tdir, "curl.cfg", cfg_text.encode("utf-8"))
@@ -3480,13 +3503,14 @@ def _stream_http_subscription(
         parser = GraphQLArrayStreamParser()
         raw_chunks: list[str] = []
         items: list[dict[str, Any]] = []
+        saw_terminal = False
         timed_out = False
         interrupted = False
-        deadline = time.monotonic() + timeout + 5
+        idle_deadline = time.monotonic() + idle_timeout + 5
 
         try:
             while True:
-                rem = deadline - time.monotonic()
+                rem = idle_deadline - time.monotonic()
                 if rem <= 0:
                     timed_out = True
                     break
@@ -3500,12 +3524,15 @@ def _stream_http_subscription(
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
+                idle_deadline = time.monotonic() + idle_timeout
                 text = decoder.decode(chunk, final=False)
                 raw_chunks.append(text)
                 if not raw_mode:
                     new_items = parser.push(text)
                     for it in new_items:
                         items.append(it)
+                        if extract_frame_snapshot(it).get("phase") in TERMINAL_PHASES:
+                            saw_terminal = True
                         live_printer.on_frame(it)
             tail = decoder.decode(b"", final=True)
             if tail:
@@ -3513,6 +3540,8 @@ def _stream_http_subscription(
                 if not raw_mode:
                     for it in parser.push(tail):
                         items.append(it)
+                        if extract_frame_snapshot(it).get("phase") in TERMINAL_PHASES:
+                            saw_terminal = True
                         live_printer.on_frame(it)
         except KeyboardInterrupt:
             interrupted = True
@@ -3527,7 +3556,7 @@ def _stream_http_subscription(
                     proc.wait(timeout=2)
 
         stderr_text = proc.stderr.read().decode("utf-8", errors="replace").strip() if proc.stderr else ""
-        if proc.returncode == 28 and not interrupted:
+        if proc.returncode == 28 and not interrupted and not saw_terminal:
             timed_out = True
 
     full_raw = "".join(raw_chunks)
@@ -3937,11 +3966,13 @@ def chat_webchannel_mode(
 
         with tempfile.TemporaryDirectory(prefix="agx_wc_") as tmpdir:
             os.chmod(tmpdir, 0o700)
+            wc_idle_to = max(1, int(args.timeout or DEFAULT_STREAM_TIMEOUT))
             back_cfg = _build_curl_config(
                 url=back_url,
                 method="GET",
                 headers=base_headers,
-                max_time=args.timeout,
+                connect_timeout=min(STREAM_CONNECT_TIMEOUT, wc_idle_to),
+                max_time=max(wc_idle_to * 4, MAX_STREAM_WALL_TIME),
             )
             back_cfg_path = _write_temp_secret_bytes(Path(tmpdir), "back.cfg", back_cfg.encode("utf-8"))
             proc = subprocess.Popen(
@@ -3989,7 +4020,7 @@ def chat_webchannel_mode(
                 fd = proc.stdout.fileno()
                 selector = selectors.DefaultSelector()
                 selector.register(fd, selectors.EVENT_READ)
-                deadline = time.monotonic() + args.timeout
+                deadline = time.monotonic() + wc_idle_to
 
                 while True:
                     rem = deadline - time.monotonic()
@@ -4008,6 +4039,8 @@ def chat_webchannel_mode(
                     chunk = os.read(fd, 65536)
                     if not chunk:
                         break
+                    if not saw_terminal:
+                        deadline = time.monotonic() + wc_idle_to
                     text_chunk = utf8_decoder.decode(chunk, final=False)
                     raw_chunks.append(text_chunk)
                     buf += text_chunk
@@ -4135,8 +4168,11 @@ def _stream_http_raw_callback(
     on_frame: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[str, str, list[dict[str, Any]], bool, str, bool]:
-    """静默、可取消、回调驱动的方案 A HTTP 订阅流（供 TUI 与 Vertex AI 网关共用）。"""
+    """静默、可取消、滑动空闲看门狗驱动的方案 A HTTP 订阅流（活跃思考或流式输出期间自动续期）。"""
     marker = "\n__HTTP_STATUS__:"
+    idle_timeout = max(1, int(timeout or DEFAULT_STREAM_TIMEOUT))
+    curl_max_time = max(idle_timeout * 4, MAX_STREAM_WALL_TIME)
+    conn_to = min(STREAM_CONNECT_TIMEOUT, idle_timeout)
     with tempfile.TemporaryDirectory(prefix="agx_stream_") as tmpdir:
         os.chmod(tmpdir, 0o700)
         tdir = Path(tmpdir)
@@ -4146,7 +4182,8 @@ def _stream_http_raw_callback(
             method="POST",
             headers=headers,
             body_file=str(body_path),
-            max_time=timeout,
+            connect_timeout=conn_to,
+            max_time=curl_max_time,
             write_out=f"{marker}%{{http_code}}",
         )
         cfg_path = _write_temp_secret_bytes(tdir, "curl.cfg", cfg_text.encode("utf-8"))
@@ -4165,16 +4202,17 @@ def _stream_http_raw_callback(
         parser = GraphQLArrayStreamParser()
         raw_chunks: list[str] = []
         items: list[dict[str, Any]] = []
+        saw_terminal = False
         timed_out = False
         cancelled = False
-        deadline = time.monotonic() + timeout + 5
+        idle_deadline = time.monotonic() + idle_timeout + 5
 
         try:
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
                     break
-                rem = deadline - time.monotonic()
+                rem = idle_deadline - time.monotonic()
                 if rem <= 0:
                     timed_out = True
                     break
@@ -4187,12 +4225,15 @@ def _stream_http_raw_callback(
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
+                idle_deadline = time.monotonic() + idle_timeout
                 text = decoder.decode(chunk, final=False)
                 raw_chunks.append(text)
                 for it in parser.push(text):
                     items.append(it)
+                    snap = extract_frame_snapshot(it)
+                    if snap.get("phase") in TERMINAL_PHASES:
+                        saw_terminal = True
                     if on_frame is not None and not _is_xsrf_400_frame(it):
-                        snap = extract_frame_snapshot(it)
                         on_frame(snap, it)
                         if cancel_event is not None and cancel_event.is_set():
                             cancelled = True
@@ -4205,8 +4246,11 @@ def _stream_http_raw_callback(
                     raw_chunks.append(tail)
                     for it in parser.push(tail):
                         items.append(it)
+                        snap = extract_frame_snapshot(it)
+                        if snap.get("phase") in TERMINAL_PHASES:
+                            saw_terminal = True
                         if on_frame is not None and not _is_xsrf_400_frame(it):
-                            on_frame(extract_frame_snapshot(it), it)
+                            on_frame(snap, it)
         finally:
             sel.close()
             if proc.poll() is None:
@@ -4218,7 +4262,7 @@ def _stream_http_raw_callback(
                     proc.wait(timeout=2)
 
         stderr_text = proc.stderr.read().decode("utf-8", errors="replace").strip() if proc.stderr else ""
-        if proc.returncode == 28 and not cancelled:
+        if proc.returncode == 28 and not cancelled and not saw_terminal:
             timed_out = True
 
     full_raw = "".join(raw_chunks)
@@ -4262,7 +4306,7 @@ def stream_gemini_turn(
     parent_request_id: str = "",
     parent_response_id: str = "",
     dm: bool = False,
-    timeout: int = 90,
+    timeout: int = DEFAULT_STREAM_TIMEOUT,
     allow_unauth: bool = False,
     persist_conversation: bool = True,
     on_frame: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
@@ -4360,8 +4404,19 @@ def stream_gemini_turn(
             try:
                 import interactive_support as _isup
 
+                poll_budget = (
+                    float(min(max(30, int(timeout or DEFAULT_STREAM_TIMEOUT)), 600))
+                    if (http_status == "200" and not timed_out)
+                    else 0.0
+                )
                 summary = _isup.hydrate_summary_interactive_prompts(
-                    summary, local_state, cookie_str, persist_conversation=persist_conversation
+                    summary,
+                    local_state,
+                    cookie_str,
+                    persist_conversation=persist_conversation,
+                    wait_for_completion_seconds=poll_budget,
+                    cancel_event=cancel_event,
+                    on_frame=on_frame,
                 )
             except Exception:  # noqa: BLE001
                 pass
@@ -4628,7 +4683,14 @@ def stream_gemini_turn(
 
     with tempfile.TemporaryDirectory(prefix="agx_wc_stream_") as tmpdir:
         os.chmod(tmpdir, 0o700)
-        back_cfg = _build_curl_config(url=back_url, method="GET", headers=base_headers, max_time=timeout)
+        wc_idle_to = max(1, int(timeout or DEFAULT_STREAM_TIMEOUT))
+        back_cfg = _build_curl_config(
+            url=back_url,
+            method="GET",
+            headers=base_headers,
+            connect_timeout=min(STREAM_CONNECT_TIMEOUT, wc_idle_to),
+            max_time=max(wc_idle_to * 4, MAX_STREAM_WALL_TIME),
+        )
         back_cfg_path = _write_temp_secret_bytes(Path(tmpdir), "back.cfg", back_cfg.encode("utf-8"))
         proc = subprocess.Popen(
             ["curl", "-sS", "-N", "-K", str(back_cfg_path)],
@@ -4694,7 +4756,7 @@ def stream_gemini_turn(
                 fd = proc.stdout.fileno()
                 selector = selectors.DefaultSelector()
                 selector.register(fd, selectors.EVENT_READ)
-                deadline = time.monotonic() + timeout
+                deadline = time.monotonic() + wc_idle_to
 
                 while True:
                     if cancel_event is not None and cancel_event.is_set():
@@ -4713,6 +4775,8 @@ def stream_gemini_turn(
                     chunk = os.read(fd, 65536)
                     if not chunk:
                         break
+                    if not saw_terminal:
+                        deadline = time.monotonic() + wc_idle_to
                     text_chunk = utf8_decoder.decode(chunk, final=False)
                     raw_chunks.append(text_chunk)
                     buf += text_chunk
@@ -6731,7 +6795,12 @@ def _add_chat_runtime_options(subparser: argparse.ArgumentParser) -> None:
     )
     subparser.add_argument("--parent-request-id", help="指定父请求 ID")
     subparser.add_argument("--parent-response-id", help="指定父响应 ID")
-    subparser.add_argument("--timeout", type=int, default=90, help="流式请求超时秒数（默认 90）")
+    subparser.add_argument(
+        "--timeout",
+        type=int,
+        default=DEFAULT_STREAM_TIMEOUT,
+        help=f"流式无响应空闲超时秒数（默认 {DEFAULT_STREAM_TIMEOUT}；持续收到思考或正文期间自动续期）",
+    )
     subparser.add_argument("--no-stream", action="store_true", help="关闭增量流式输出，等待完整响应后汇总打印")
     subparser.add_argument(
         "--markdown",

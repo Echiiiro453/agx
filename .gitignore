@@ -18,7 +18,7 @@ mcp_http.log
 mcp_http_audit.log
 .repl_history
 mcp_tasks/
-gemini-export-*.md
+agx-export-*.md
 
 # Python & OS artifacts
 __pycache__/

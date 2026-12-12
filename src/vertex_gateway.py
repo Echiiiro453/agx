@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gemini Agent 的 Vertex AI 兼容 HTTP 网关、API Key 管理与协议转换器。
 
-依赖要求：仅使用 Python 3 标准库并复用 `gemini_agent.py` 的 BG3 流式核心。
+依赖要求：仅使用 Python 3 标准库并复用 `agx_cli.py` 的 BG3 流式核心。
 """
 
 from __future__ import annotations
@@ -30,11 +30,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-import gemini_agent as ga
+import agx_cli as ga
 
 DEFAULT_GW_HOST = "127.0.0.1"
 DEFAULT_GW_PORT = 18080
-DEFAULT_GW_PROJECT = "gemini-agent-local"
+DEFAULT_GW_PROJECT = "agx-local"
 DEFAULT_GW_LOCATION = "global"
 DEFAULT_GW_API_VERSION = "v1beta1"
 DEFAULT_GW_TIMEOUT = 120
@@ -205,7 +205,7 @@ def save_gateway_env(cfg: dict[str, Any]) -> None:
     urls = build_gateway_urls(cfg)
     primary_key = get_primary_api_key(cfg)
     lines = [
-        "# 由 gemini-agent gateway 自动生成；source 后可直接零参数使用 google-genai SDK",
+        "# 由 agx gateway 自动生成；source 后可直接零参数使用 google-genai SDK",
         'export GOOGLE_GENAI_USE_VERTEXAI="true"',
         f"export GOOGLE_API_KEY={ga.shlex.quote(primary_key)}",
         f"export GOOGLE_VERTEX_BASE_URL={ga.shlex.quote(urls['base_url'])}",
@@ -432,7 +432,7 @@ def build_vertex_model_catalog(
             ],
             "thinking": True,
             "labels": {
-                "provider": "gemini-agent-gateway",
+                "provider": "agx-gateway",
                 **({"mode_id": mode_id} if mode_id else {}),
                 **({"mode_category": cat.lower()} if cat else {}),
             },
@@ -1151,8 +1151,8 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header(
             "Access-Control-Allow-Headers",
             "Content-Type, Authorization, x-goog-api-key, x-goog-api-client, "
-            "x-goog-user-project, x-gemini-agent-effort, x-gemini-agent-transport, "
-            "x-gemini-agent-conversation-id",
+            "x-goog-user-project, x-agx-effort, x-agx-transport, "
+            "x-agx-conversation-id",
         )
 
     def _has_unread_request_body(self) -> bool:
@@ -1298,7 +1298,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     200,
                     {
                         "status": "ok",
-                        "service": "gemini-agent-vertex-gateway",
+                        "service": "agx-vertex-gateway",
                         "baseUrl": urls["base_url"],
                         "vertexProjectBaseUrl": urls["vertex_project_base"],
                         "vertexExpressBaseUrl": urls["vertex_express_base"],
@@ -1435,13 +1435,13 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             raise VertexApiError(
                 401,
                 "UNAUTHENTICATED",
-                "Gemini Agent backend is not logged in. Run `gemini-agent login` first.",
+                "Gemini Agent backend is not logged in. Run `agx login` first.",
             )
         default_model = self.server.default_model or str(cfg.get("default_model") or "")
         bg3_model, mode_id, canonical_model = resolve_vertex_model(route["model"], state, default_model=default_model)
         prompt = vertex_contents_to_prompt(body)
         default_effort = self.server.default_effort or str(cfg.get("default_effort") or "")
-        header_effort = (self.headers.get("x-gemini-agent-effort") or "").strip()
+        header_effort = (self.headers.get("x-agx-effort") or "").strip()
         effort, include_thoughts = extract_vertex_thinking_options(
             body,
             default_effort=default_effort,
@@ -1453,7 +1453,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             raise VertexApiError(400, "INVALID_ARGUMENT", f"Invalid effort/thinking level '{effort}': {exc}") from exc
 
         transport = (
-            (self.headers.get("x-gemini-agent-transport") or "").strip().lower()
+            (self.headers.get("x-agx-transport") or "").strip().lower()
             or self.server.default_transport
             or str(cfg.get("transport") or "")
             or None
@@ -1471,7 +1471,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                 "INVALID_ARGUMENT",
                 f"Invalid feature_mode '{feature_mode}'. Supported values: {', '.join(ga.FEATURE_MODE_MAP)}.",
             )
-        conv_id = (self.headers.get("x-gemini-agent-conversation-id") or "").strip()
+        conv_id = (self.headers.get("x-agx-conversation-id") or "").strip()
         stop_sequences = extract_stop_sequences(body)
         return {
             "bg3_model": bg3_model,
@@ -1860,7 +1860,7 @@ def probe_gateway_health(base_url: str, timeout: float = 0.4) -> dict[str, Any] 
         with opener.open(req, timeout=timeout) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
-                if isinstance(data, dict) and data.get("service") == "gemini-agent-vertex-gateway":
+                if isinstance(data, dict) and data.get("service") == "agx-vertex-gateway":
                     return data
     except Exception:  # noqa: BLE001
         return None
@@ -2013,8 +2013,8 @@ def handle_inline_gateway_command(
     if sub == "start":
         cfg, _, _ = ensure_gateway_config()
         return (
-            "经典行式 REPL 不托管后台服务；请在全屏 TUI (`gagent`) 中运行 `/gw start`，"
-            f"或在终端执行 `gagent gateway start`（默认端口 {cfg.get('port', DEFAULT_GW_PORT)}）。"
+            "经典行式 REPL 不托管后台服务；请在全屏 TUI (`agx`) 中运行 `/gw start`，"
+            f"或在终端执行 `agx gateway start`（默认端口 {cfg.get('port', DEFAULT_GW_PORT)}）。"
         )
     cfg = load_gateway_config()
     if not cfg:
@@ -2056,7 +2056,7 @@ def _is_gateway_pid(pid: int) -> bool:
         if proc.returncode != 0:
             return False
         cmd_line = proc.stdout.strip()
-        return "gemini_agent" in cmd_line and ("gateway" in cmd_line or "gw" in cmd_line or "serve" in cmd_line)
+        return "agx" in cmd_line and ("gateway" in cmd_line or "gw" in cmd_line or "serve" in cmd_line)
     except Exception:  # noqa: BLE001
         return True
 
@@ -2231,7 +2231,7 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
             show_secrets=bool(args.show_secrets),
         )
     )
-    print(pal.meta("\n按 Ctrl+C 优雅停止网关；可用 `gagent gateway snippet --show-secrets` 复制调用代码。\n"), flush=True)
+    print(pal.meta("\n按 Ctrl+C 优雅停止网关；可用 `agx gateway snippet --show-secrets` 复制调用代码。\n"), flush=True)
 
     stop_flag = threading.Event()
 
@@ -2269,7 +2269,7 @@ def _cmd_gw_stop(args: argparse.Namespace) -> int:
             _gw_pid_file().unlink()
         except OSError:
             pass
-        print(pal.warn(f"PID {pid} 对应的进程并非 gemini-agent 网关（可能 PID 已被系统复用），已安全清理过期 PID 文件。"))
+        print(pal.warn(f"PID {pid} 对应的进程并非 agx 网关（可能 PID 已被系统复用），已安全清理过期 PID 文件。"))
         return 0
     try:
         os.kill(pid, signal.SIGTERM)
@@ -2304,7 +2304,7 @@ def _cmd_gw_status(args: argparse.Namespace) -> int:
     pal = ga.get_palette(args)
     cfg = load_gateway_config()
     if not cfg:
-        print(pal.warn("尚未初始化 Vertex 网关配置。运行 `gagent gateway init` 或 `gagent gateway start` 即可一键生成。"))
+        print(pal.warn("尚未初始化 Vertex 网关配置。运行 `agx gateway init` 或 `agx gateway start` 即可一键生成。"))
         return 0
     urls = build_gateway_urls(cfg)
     health = probe_gateway_health(urls["base_url"])

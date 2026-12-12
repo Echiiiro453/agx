@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="../assets/logo.svg" width="84" height="84" alt="gagent logo" />
+  <img src="../assets/logo.svg" width="84" height="84" alt="agx logo" />
   <br/>
-  <strong>gagent</strong> · <strong>Antigravity と Gemini の利用枠を 2 倍に拡張 (2× Quota)</strong>
+  <strong>agx</strong> · <strong>Antigravity と Gemini の利用枠を 2 倍に拡張 (2× Quota)</strong>
   <p>独立した Gemini Web Agent プール（<code>4 Carbon · Deep Think</code>）を Antigravity Subagent MCP・Tailscale 公開強化型 MCP・Vertex AI ゲートウェイ・フルスクリーン TUI へ直結。</p>
   <p>
     <a href="../README.md">English</a> ·
@@ -21,19 +21,19 @@
 > **AI ワンクリック自動セットアップ** — 以下のプロンプトを **Antigravity、Claude Code、Cursor、Codex** に貼り付けるだけで、導入・認証・MCP 登録・Tailscale 公開設定まで一括完了します：
 
 ```text
-Antigravity / Gemini の利用枠を 2 倍にできるよう gagent を自動設定してください（ブラウザの cURL コピーと Tailscale 認証 URL のクリック時のみ一時停止）：
+Antigravity / Gemini の利用枠を 2 倍にできるよう agx を自動設定してください（ブラウザの cURL コピーと Tailscale 認証 URL のクリック時のみ一時停止）：
 
-1. gagent リポジトリで `./install.sh` を実行し、`gagent --help` を確認する。
-2. `gagent status` が未ログインなら `gagent login` を起動し、`https://gemini.google.com/agent` の DevTools Network から任意のリクエストを "Copy as cURL" するよう案内する。同期後 `gagent use -m carbon -e max --feature-mode remy` に固定する。
-3. `~/.gemini/config/mcp_config.json` に `"gagent": {"command": "gagent", "args": ["mcp-serve"]}` を既存設定を壊さずマージする。
-4. Tailscale 経由のリモート HTTPS MCP も有効化する場合：`gagent mcp-http start --daemon --idle-timeout 60` と `gagent mcp-http funnel on` を実行し、`gagent mcp-http token --ttl 30m` で公開 URL・30 分期限付きトークン・停止コマンド `tailscale funnel off` を出力する。
+1. agx リポジトリで `./install.sh` を実行し、`agx --help` を確認する。
+2. `agx status` が未ログインなら `agx login` を起動し、`https://gemini.google.com/agent` の DevTools Network から任意のリクエストを "Copy as cURL" するよう案内する。同期後 `agx use -m carbon -e max --feature-mode remy` に固定する。
+3. `~/.gemini/config/mcp_config.json` に `"agx": {"command": "agx", "args": ["mcp-serve"]}` を既存設定を壊さずマージする。
+4. Tailscale 経由のリモート HTTPS MCP も有効化する場合：`agx mcp-http start --daemon --idle-timeout 60` と `agx mcp-http funnel on` を実行し、`agx mcp-http token --ttl 30m` で公開 URL・30 分期限付きトークン・停止コマンド `tailscale funnel off` を出力する。
 ```
 
 ---
 
 <img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **なぜ利用枠が 2 倍になるのか？**
 
-Google アカウントには IDE/CLI 枠（Antigravity / API）とは別に、独立した **Gemini Web Agent サンドボックス枠（`gemini.google.com/agent`）** が存在します。`gagent` は Web 側の `4 Carbon (effort=max)` を MCP サーバー化し、Antigravity から軽量な `flash` サブエージェント経由で重い設計推論やコード監査をオフロードすることで、メイン枠の消費を半減させます。
+Google アカウントには IDE/CLI 枠（Antigravity / API）とは別に、独立した **Gemini Web Agent サンドボックス枠（`gemini.google.com/agent`）** が存在します。`agx` は Web 側の `4 Carbon (effort=max)` を MCP サーバー化し、Antigravity から軽量な `flash` サブエージェント経由で重い設計推論やコード監査をオフロードすることで、メイン枠の消費を半減させます。
 
 <img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Antigravity で MCP と Subagent を使う（2 ステップ）**
 
@@ -42,36 +42,36 @@ Google アカウントには IDE/CLI 枠（Antigravity / API）とは別に、�
 ```json
 {
   "mcpServers": {
-    "gagent": { "command": "gagent", "args": ["mcp-serve"] }
+    "agx": { "command": "agx", "args": ["mcp-serve"] }
   }
 }
 ```
 
-2. **Subagent にオフロード**（チャットに貼るか `.agents/rules/gagent-offload.md` に保存）：
+2. **Subagent にオフロード**（チャットに貼るか `.agents/rules/agx-offload.md` に保存）：
 
 ```markdown
 高度な設計推論・独立コードレビュー・長時間調査では：
 1. `define_subagent(Name="carbon-web", EnableMCPTools=True, ...)` で MCP 有効なサブエージェントを定義する。
-2. `invoke_subagent(TypeName="carbon-web", Model="flash", ...)` で起動し、`gagent_task_start` と `gagent_task_status` で Web 版 4 Carbon に非同期実行させる（`needs_approval` 時は必ずユーザー確認後に `gagent_task_reply(user_confirmed=True)` を呼ぶ）。
+2. `invoke_subagent(TypeName="carbon-web", Model="flash", ...)` で起動し、`agx_task_start` と `agx_task_status` で Web 版 4 Carbon に非同期実行させる（`needs_approval` 時は必ずユーザー確認後に `agx_task_reply(user_confirmed=True)` を呼ぶ）。
 ```
 
 <img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Tailscale Funnel 公開強化型 HTTPS MCP（4 コマンド）**
 
 ```bash
-./install.sh && gagent login && gagent use -m carbon -e max --feature-mode remy
-gagent mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (:8080 Caddy と競合なし)
-gagent mcp-http funnel on                          # /<192bit秘密パス> のみを HTTPS 443 h2 で公開
-gagent mcp-http token --ttl 30m                    # 30 分自動失効トークン発行 (停止: tailscale funnel off)
+./install.sh && agx login && agx use -m carbon -e max --feature-mode remy
+agx mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (:8080 Caddy と競合なし)
+agx mcp-http funnel on                          # /<192bit秘密パス> のみを HTTPS 443 h2 で公開
+agx mcp-http token --ttl 30m                    # 30 分自動失効トークン発行 (停止: tailscale funnel off)
 ```
 
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI・CLI・Vertex AI ゲートウェイ**
 
 ```bash
-gagent                                              # フルスクリーン TUI (ドラッグ選択コピー・pygments 対応)
-gagent resume [キーワード]                           # ID 不要で全 Web 会話を検索・再開 (短縮: gagent -r)
-gagent -r https://share.gemini.google/ExAmPlEShArE  # 共有リンク / URL / c_xxx から再開
-gagent chat "@src/mcp_http.py を監査"                # 単発 CLI (@file 添付; --output-format json 対応)
-gagent gateway start --daemon                       # 127.0.0.1:18080 Vertex AI SDK 互換ゲートウェイ
+agx                                              # フルスクリーン TUI (ドラッグ選択コピー・pygments 対応)
+agx resume [キーワード]                           # ID 不要で全 Web 会話を検索・再開 (短縮: agx -r)
+agx -r https://share.gemini.google/ExAmPlEShArE  # 共有リンク / URL / c_xxx から再開
+agx chat "@src/mcp_http.py を監査"                # 単発 CLI (@file 添付; --output-format json 対応)
+agx gateway start --daemon                       # 127.0.0.1:18080 Vertex AI SDK 互換ゲートウェイ
 ```
 
 **公開ゼロトラスト防御**
@@ -79,6 +79,6 @@ gagent gateway start --daemon                       # 127.0.0.1:18080 Vertex AI 
 | 防御層 | 内容 |
 |---|---|
 | **192-bit ステルスパス** | 未一致パスは空ボディ `404`（`Server` ヘッダ秘匿）を返し CT ログスキャナを無効化 |
-| **HMAC 期限付きトークン** | `gmt1` トークンは自動失効・`readonly`/`CIDR` 制限・`revoke <jti>` 対応、マスターキーの URL 記載を禁止 |
+| **HMAC 期限付きトークン** | `agt1` トークンは自動失効・`readonly`/`CIDR` 制限・`revoke <jti>` 対応、マスターキーの URL 記載を禁止 |
 | **Fail2Ban と Origin 遮断** | 5 回失敗で IP を 15 分遮断；ブラウザ `Origin` を `403` 拒否し CSRF / DNS リバインディングを防止 |
-| **任意シェル非搭載・`0600`** | ローカルシェル実行ツール無し、MCP 内 `@file` 無効、`154` 承認必須、60 分無通信停止、`~/.config/gagent/` は `0600` |
+| **任意シェル非搭載・`0600`** | ローカルシェル実行ツール無し、MCP 内 `@file` 無効、`154` 承認必須、60 分無通信停止、`~/.config/agx/` は `0600` |

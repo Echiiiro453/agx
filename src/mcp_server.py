@@ -2,7 +2,7 @@
 """Gemini Agent Stdio MCP Server 与脱离进程组持久化后台任务引擎。
 
 核心设计：
-- 零第三方依赖（仅 Python 3 标准库 + 同目录 gemini_agent / interactive_support）。
+- 零第三方依赖（仅 Python 3 标准库 + 同目录 agx_cli / interactive_support）。
 - 严格遵循 MCP stdio JSON-RPC 2.0 换行分帧协议（stdout 仅输出 JSON-RPC 消息，零杂音）。
 - 兼容长驻 MCP 客户端与短生命周期按需 stdio 调用器：
   每个异步任务均写入 0600 持久化账本并使用独立脱离会话（start_new_session=True）子进程执行，
@@ -30,10 +30,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-import gemini_agent as ga
+import agx_cli as ga
 import interactive_support as isup
 
-SERVER_NAME = "gagent-mcp"
+SERVER_NAME = "agx-mcp"
 SERVER_VERSION = "1.0.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -230,7 +230,7 @@ def _spawn_detached_worker(task_id: str, worker_token: str) -> int:
     except OSError:
         pass
     env = dict(os.environ)
-    env["GEMINI_AGENT_HOME"] = str(ga.BASE_DIR)
+    env["AGX_HOME"] = str(ga.BASE_DIR)
     try:
         proc = subprocess.Popen(
             [sys.executable, str(script_path), "_mcp-worker", task_id, worker_token],
@@ -259,7 +259,7 @@ def _derive_terminal_status(ok: bool, prompts: list[dict[str, Any]], cancelled: 
 
 
 def run_detached_worker(task_id: str, worker_token: str) -> int:
-    """独立后台 Worker 入口（由 `gemini_agent.py _mcp-worker <task_id> <token>` 调用）。"""
+    """独立后台 Worker 入口（由 `agx _mcp-worker <task_id> <token>` 调用）。"""
     tid = _validate_task_id(task_id)
     cancel_event = _make_sigterm_cancel_event()
 
@@ -330,7 +330,7 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
         if not state.get("synced_at"):
             state = ga.perform_sync(allow_unauth=False, quiet=True)
         if not state.get("logged_in"):
-            raise RuntimeError("当前未登录 Gemini Agent，请先在终端运行 `gagent login` 同步浏览器 Cookie。")
+            raise RuntimeError("当前未登录 Gemini Agent，请先在终端运行 `agx login` 同步浏览器 Cookie。")
 
         # 若指定了目标会话/URL/分享链接且尚无父坐标，先解析一次
         raw_conv_target = str(req_cfg.get("conversation_target") or "").strip()
@@ -472,7 +472,7 @@ def _public_task_view(task: dict[str, Any], *, max_text_chars: int = 16000) -> d
     disp = str(task.get("display_text") or task.get("text") or "")
     truncated = False
     if max_text_chars > 0 and len(disp) > max_text_chars:
-        disp = disp[:max_text_chars] + f"\n... (共 {len(disp)} 字符，已截断；可用 gagent_conversation_read 或调大 max_text_chars 查看)"
+        disp = disp[:max_text_chars] + f"\n... (共 {len(disp)} 字符，已截断；可用 agx_conversation_read 或调大 max_text_chars 查看)"
         truncated = True
     view: dict[str, Any] = {
         "task_id": task.get("task_id"),
@@ -489,7 +489,7 @@ def _public_task_view(task: dict[str, Any], *, max_text_chars: int = 16000) -> d
         view["live_thoughts"] = list(task.get("live_thoughts") or [])[-6:]
         view["live_statuses"] = list(task.get("live_statuses") or [])[-6:]
         view["live_text_preview"] = str(task.get("live_text_preview") or "")[-600:]
-        view["next_action"] = "任务仍在云端运行，请稍后再次调用 gagent_task_status 轮询。"
+        view["next_action"] = "任务仍在云端运行，请稍后再次调用 agx_task_status 轮询。"
     else:
         view["display_text"] = disp
         view["text_truncated"] = truncated
@@ -501,11 +501,11 @@ def _public_task_view(task: dict[str, Any], *, max_text_chars: int = 16000) -> d
         if status == "needs_approval":
             view["next_action"] = (
                 "云端沙盒弹出了 154 操作确认卡片。请先向终端用户完整展示 interactive_prompts 中的警告与命令详情，"
-                "获得用户明确指示后再调用 gagent_task_reply(task_id=..., action_choice=..., user_confirmed=true)。"
+                "获得用户明确指示后再调用 agx_task_reply(task_id=..., action_choice=..., user_confirmed=true)。"
             )
         elif status == "needs_input":
             view["next_action"] = (
-                "服务端弹出了 151 选择题问卷。请调用 gagent_task_reply(task_id=..., questionnaire_answers=[...]) 提交答案继续。"
+                "服务端弹出了 151 选择题问卷。请调用 agx_task_reply(task_id=..., questionnaire_answers=[...]) 提交答案继续。"
             )
     return view
 
@@ -548,7 +548,7 @@ def _tool_auth_status(args: dict[str, Any]) -> dict[str, Any]:
         "defaults": defaults,
         "available_models": models,
         "sync_error": sync_error,
-        "remediation": "" if state.get("logged_in") else "请在终端运行 `gagent login` 导入并同步最新浏览器 Cookie。",
+        "remediation": "" if state.get("logged_in") else "请在终端运行 `agx login` 导入并同步最新浏览器 Cookie。",
     }
 
 
@@ -556,7 +556,7 @@ def _tool_conversations_list(args: dict[str, Any]) -> dict[str, Any]:
     state = ga.load_state()
     cookie_str = ga.load_cookie()
     if not state.get("logged_in"):
-        raise RuntimeError("当前未登录，请先运行 `gagent login`。")
+        raise RuntimeError("当前未登录，请先运行 `agx login`。")
     limit = max(1, min(int(args.get("limit", 25) or 25), 50))
     include_all = bool(args.get("include_all", True))
     page_token = str(args.get("page_token") or "").strip() or None
@@ -587,7 +587,7 @@ def _tool_conversation_read(args: dict[str, Any]) -> dict[str, Any]:
     state = ga.load_state()
     cookie_str = ga.load_cookie()
     if not state.get("logged_in"):
-        raise RuntimeError("当前未登录，请先运行 `gagent login`。")
+        raise RuntimeError("当前未登录，请先运行 `agx login`。")
     limit = max(1, min(int(args.get("limit", 8) or 8), 20))
     max_chars = max(200, min(int(args.get("max_chars_per_turn", 4000) or 4000), 30000))
     include_thoughts = bool(args.get("include_thoughts", False))
@@ -630,7 +630,7 @@ def _tool_task_start(args: dict[str, Any]) -> dict[str, Any]:
     # 校验模型/effort/通道/子模式参数，早失败不建脏任务
     state = ga.load_state()
     if not state.get("logged_in"):
-        raise RuntimeError("当前未登录 Gemini Agent，请先运行 `gagent login`。")
+        raise RuntimeError("当前未登录 Gemini Agent，请先运行 `agx login`。")
 
     model_arg = str(args.get("model") or "").strip() or None
     effort_arg = str(args.get("effort") or "").strip() or None
@@ -732,7 +732,7 @@ def _tool_task_reply(args: dict[str, Any]) -> dict[str, Any]:
         task = _reconcile_task_unlocked(tid, task)
         cur_status = str(task.get("status") or "")
         if cur_status == "running":
-            raise RuntimeError(f"任务 {tid} 仍在运行中，请等待完成或先调用 gagent_task_cancel。")
+            raise RuntimeError(f"任务 {tid} 仍在运行中，请等待完成或先调用 agx_task_cancel。")
 
         prompts = list(task.get("interactive_prompts") or [])
         reply_text = ""
@@ -852,8 +852,8 @@ def _tool_task_cancel(args: dict[str, Any]) -> dict[str, Any]:
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
-        "name": "gagent_auth_status",
-        "description": "只读检查本机 gagent（Gemini 网页版 Agent）登录状态、Cookie 健康度、默认配置与账号实时可用模型清单。",
+        "name": "agx_auth_status",
+        "description": "只读检查本机 agx（Gemini 网页版 Agent）登录状态、Cookie 健康度、默认配置与账号实时可用模型清单。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -864,7 +864,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
     },
     {
-        "name": "gagent_conversations_list",
+        "name": "agx_conversations_list",
         "description": "只读列出账号在 Gemini 网页版中的历史聊天列表（支持关键字过滤与分页游标）。",
         "inputSchema": {
             "type": "object",
@@ -879,7 +879,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
     },
     {
-        "name": "gagent_conversation_read",
+        "name": "agx_conversation_read",
         "description": "只读读取指定 Gemini 网页历史对话内容、父坐标、代码块与交互卡片（支持 c_xxx、网页 URL 或 share.gemini.google 分享短链）。",
         "inputSchema": {
             "type": "object",
@@ -895,14 +895,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
     },
     {
-        "name": "gagent_task_start",
+        "name": "agx_task_start",
         "description": "向 Gemini 网页版 Agent/云端容器异步派发任务或续聊，立即返回 task_id（兼容长程 Carbon Deep Think，不受短超时或 stdio 进程回收影响）。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": {"type": "string", "description": "必填：任务描述或提问内容"},
                 "conversation": {"type": "string", "description": "可选：续聊目标（c_xxx、网页 URL 或分享短链）"},
-                "model": {"type": "string", "description": "可选：模型代号（carbon / neon / hydrogen / auto），默认沿用 gagent 全局配置"},
+                "model": {"type": "string", "description": "可选：模型代号（carbon / neon / hydrogen / auto），默认沿用 agx 全局配置"},
                 "effort": {"type": "string", "description": "可选：思考强度（auto / low / medium / high / max）"},
                 "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：Agent 子模式（remy 标准 / janus 设备操控 / vesper）"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：传输通道"},
@@ -915,7 +915,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
     },
     {
-        "name": "gagent_task_status",
+        "name": "agx_task_status",
         "description": "只读查询异步任务进度与结果（状态：running / needs_input / needs_approval / completed / failed / cancelled）；不传 task_id 则列出近期本地任务。",
         "inputSchema": {
             "type": "object",
@@ -929,7 +929,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     },
     {
-        "name": "gagent_task_reply",
+        "name": "agx_task_reply",
         "description": "对已有任务续发下一轮消息、提交 151 选择题答案或经用户确认后响应 154 操作确认卡（154 确认卡强制要求 user_confirmed=true）。",
         "inputSchema": {
             "type": "object",
@@ -953,7 +953,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
     },
     {
-        "name": "gagent_task_cancel",
+        "name": "agx_task_cancel",
         "description": "终止正在运行的后台任务 Worker，保留已完成的会话上下文坐标。",
         "inputSchema": {
             "type": "object",
@@ -968,20 +968,20 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 READONLY_TOOL_NAMES: frozenset[str] = frozenset({
-    "gagent_auth_status",
-    "gagent_conversations_list",
-    "gagent_conversation_read",
-    "gagent_task_status",
+    "agx_auth_status",
+    "agx_conversations_list",
+    "agx_conversation_read",
+    "agx_task_status",
 })
 
 _TOOL_HANDLERS = {
-    "gagent_auth_status": _tool_auth_status,
-    "gagent_conversations_list": _tool_conversations_list,
-    "gagent_conversation_read": _tool_conversation_read,
-    "gagent_task_start": _tool_task_start,
-    "gagent_task_status": _tool_task_status,
-    "gagent_task_reply": _tool_task_reply,
-    "gagent_task_cancel": _tool_task_cancel,
+    "agx_auth_status": _tool_auth_status,
+    "agx_conversations_list": _tool_conversations_list,
+    "agx_conversation_read": _tool_conversation_read,
+    "agx_task_start": _tool_task_start,
+    "agx_task_status": _tool_task_status,
+    "agx_task_reply": _tool_task_reply,
+    "agx_task_cancel": _tool_task_cancel,
 }
 
 
@@ -1012,9 +1012,9 @@ def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> d
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    f"通过 gagent MCP 调用本机已登录的 Gemini 网页版 Agent/云端容器{mode_note}。"
-                    "长任务请用 gagent_task_start + gagent_task_status 异步轮询；"
-                    "若状态返回 needs_approval（154 操作确认卡），必须先向用户展示风险与命令原文并取得同意后再调 gagent_task_reply(user_confirmed=true)。"
+                    f"通过 agx MCP 调用本机已登录的 Gemini 网页版 Agent/云端容器{mode_note}。"
+                    "长任务请用 agx_task_start + agx_task_status 异步轮询；"
+                    "若状态返回 needs_approval（154 操作确认卡），必须先向用户展示风险与命令原文并取得同意后再调 agx_task_reply(user_confirmed=true)。"
                 ),
             },
         }

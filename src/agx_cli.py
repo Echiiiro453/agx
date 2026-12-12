@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""基于 BG3 GraphQL 纯 JSON 与 WebChannel 协议的 Gemini Agent 命令行工具。
+"""基于 BG3 GraphQL 纯 JSON 与 WebChannel 协议的 agx 命令行工具。
 
 依赖要求：仅使用 Python 3 标准库与系统 `curl` 命令。
 """
@@ -54,7 +54,7 @@ if not _is_bundled_archive() and str(SCRIPT_DIR) not in sys.path:
 
 
 def _resolve_base_dir() -> Path:
-    env_home = os.environ.get("GEMINI_AGENT_HOME", "").strip()
+    env_home = os.environ.get("AGX_HOME", "").strip()
     if env_home:
         d = Path(env_home).expanduser().resolve()
     elif not _is_bundled_archive() and (
@@ -64,7 +64,7 @@ def _resolve_base_dir() -> Path:
     else:
         xdg_cfg = os.environ.get("XDG_CONFIG_HOME", "").strip()
         cfg_root = Path(xdg_cfg).expanduser().resolve() if xdg_cfg else (Path.home() / ".config")
-        d = cfg_root / "gagent"
+        d = cfg_root / "agx"
     try:
         d.mkdir(parents=True, exist_ok=True)
         os.chmod(d, 0o700)
@@ -531,8 +531,8 @@ def render_clean_text(text: str, palette: AnsiPalette) -> str:
 
 
 def _get_origin() -> str:
-    """返回上游 Gemini Web Origin（默认 https://gemini.google.com，可通过 GEMINI_AGENT_ORIGIN 覆盖用于本地回路测试）。"""
-    override = os.environ.get("GEMINI_AGENT_ORIGIN", "").strip().rstrip("/")
+    """返回上游 Gemini Web Origin（默认 https://gemini.google.com，可通过 AGX_ORIGIN 覆盖用于本地回路测试）。"""
+    override = os.environ.get("AGX_ORIGIN", "").strip().rstrip("/")
     return override or ORIGIN
 
 
@@ -1044,7 +1044,7 @@ def parse_cookie_input(raw: str) -> str:
         return normalize_cookie_pairs("; ".join(header_cookie_lines))
 
     # 8. 裸 k=v; k2=v2 字符串（先拦截明显的 URL / Shell 命令误粘贴）
-    if re.match(r"^(?:https?://|gemini-agent\b|gagent\b|export\s+|source\s+|cd\s+|ls\b|python3?\b)", text, re.I):
+    if re.match(r"^(?:https?://|agx\b|export\s+|source\s+|cd\s+|ls\b|python3?\b)", text, re.I):
         return ""
     cleaned_lines = [
         re.sub(r"^cookie\s*(?::|\t)\s*", "", s, flags=re.I).rstrip(";")
@@ -1286,7 +1286,7 @@ def run_curl_request(
     url_marker = "\n__EFFECTIVE_URL__:"
     write_out = f"{status_marker}%{{http_code}}{url_marker}%{{url_effective}}" if with_meta else None
 
-    with tempfile.TemporaryDirectory(prefix="gagent_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="agx_") as tmpdir:
         os.chmod(tmpdir, 0o700)
         body_path: str | None = None
         if body is not None:
@@ -1411,7 +1411,7 @@ def save_env_file(state: dict[str, Any]) -> None:
     rpc_prefix = normalize_rpc_prefix(str(state.get("rpc_prefix", DEFAULT_RPC_PREFIX)))
     cookie_path_q = shlex.quote(str(COOKIE_FILE))
     lines = [
-        "# 由 gemini-agent sync 自动生成；可安全 source",
+        "# 由 agx sync 自动生成；可安全 source",
         f'if [ -f {cookie_path_q} ]; then export GEMINI_COOKIE="$(cat {cookie_path_q})"; fi',
         f"export GEMINI_BL={shlex.quote(str(state.get('bl', DEFAULT_BL)))}",
         f"export GEMINI_FSID={shlex.quote(str(state.get('f_sid', '')))}",
@@ -1819,7 +1819,7 @@ def resolve_model_spec(
     supported = ", ".join(MODE_CATEGORY_SPECS.keys())
     raise ValueError(
         f"未知的模型标识 '{raw}'。支持类别别名: {supported}{hint_suffix}"
-        "；或传入 16 位十六进制 modeId（可用 `gemini-agent models` 查看详情）。"
+        "；或传入 16 位十六进制 modeId（可用 `agx models` 查看详情）。"
     )
 
 
@@ -1856,7 +1856,7 @@ def perform_sync(
     cookie_str = load_cookie(cookie_file)
     if not cookie_str and not allow_unauth:
         raise RuntimeError(
-            "未检测到 Cookie。请运行 `gemini-agent login` 按提示复制浏览器请求，"
+            "未检测到 Cookie。请运行 `agx login` 按提示复制浏览器请求，"
             "或添加 --allow-unauth 进行无登录态探活。"
         )
 
@@ -1892,7 +1892,7 @@ def perform_sync(
         if eff_host and eff_host not in (expected_host, "gemini.google.com"):
             raise RuntimeError(
                 f"请求 {page_url} 被重定向至 {eff_host}（通常是 Cookie 已失效、需要重新登录或触发 Google 校验页），"
-                "请在浏览器重新确认已登录 https://gemini.google.com/agent 后再运行 `gemini-agent login`。"
+                "请在浏览器重新确认已登录 https://gemini.google.com/agent 后再运行 `agx login`。"
             )
     wiz = parse_wiz_global_data(html)
 
@@ -1971,7 +1971,7 @@ def print_sync_report(
     except ValueError:
         default_model_label = defaults["model"]
 
-    print(pal.header("Gemini Agent 登录配置同步报告"))
+    print(pal.header("agx 登录配置同步报告"))
     print(f"同步时间: {pal.meta(str(state.get('synced_at', '')))}")
     status_badge = pal.ok("已登录") if logged_in else pal.warn("未登录 (仅探活模式)")
     print(f"登录状态: {status_badge}")
@@ -1994,7 +1994,7 @@ def print_sync_report(
     )
 
     print("")
-    print(pal.header("当前默认对话配置 (可用 `gemini-agent use` 修改)"))
+    print(pal.header("当前默认对话配置 (可用 `agx use` 修改)"))
     print(
         f"模型={pal.model(default_model_label)} | input={defaults['model']} | "
         f"mode_id={defaults['mode_id'] or '(自动)'} | "
@@ -2040,7 +2040,7 @@ def print_sync_report(
     print(pal.meta(f"已写入缓存: {STATE_FILE} (0600)"))
     print(pal.meta(f"已写入环境: {ENV_FILE} (0600)"))
     if logged_in:
-        print(pal.ok('现在可以直接对话，例如: gemini-agent chat "你好，介绍一下你能做什么"'))
+        print(pal.ok('现在可以直接对话，例如: agx chat "你好，介绍一下你能做什么"'))
 
 
 def build_identifiers(args: argparse.Namespace, state: dict[str, Any]) -> dict[str, str]:
@@ -2592,7 +2592,7 @@ def format_error_code(err: dict[str, Any]) -> str:
 def error_hint_for_code(code_str: str) -> str:
     """针对常见服务端错误码给出中文排障建议。"""
     if code_str in ("1061", "7", "16", "401", "403", "UNAUTHENTICATED", "PERMISSION_DENIED"):
-        return "（提示：当前未登录、Cookie 已失效或该账号无权限，请重新运行 `gemini-agent login`）"
+        return "（提示：当前未登录、Cookie 已失效或该账号无权限，请重新运行 `agx login`）"
     if code_str in ("429", "8", "1030", "1037", "1087", "RESOURCE_EXHAUSTED"):
         return "（提示：触发额度/频控限制，可稍后重试或切换 `-m fast`）"
     return ""
@@ -3452,7 +3452,7 @@ def _stream_http_subscription(
 ) -> tuple[str, str, list[dict[str, Any]], bool, str, bool]:
     """流式读取方案 A HTTP 订阅响应（通过 0600 curl -K 配置与临时 body 文件，规避 ps 泄露与 ARG_MAX）。"""
     marker = "\n__HTTP_STATUS__:"
-    with tempfile.TemporaryDirectory(prefix="gagent_sub_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="agx_sub_") as tmpdir:
         os.chmod(tmpdir, 0o700)
         tdir = Path(tmpdir)
         body_path = _write_temp_secret_bytes(tdir, "body.json", body.encode("utf-8"))
@@ -3935,7 +3935,7 @@ def chat_webchannel_mode(
             f"&AID=0&CI=0&TYPE=xmlhttp&%24httpHeaders={encoded_auth_hdrs}&t=1{authuser_qs}"
         )
 
-        with tempfile.TemporaryDirectory(prefix="gagent_wc_") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="agx_wc_") as tmpdir:
             os.chmod(tmpdir, 0o700)
             back_cfg = _build_curl_config(
                 url=back_url,
@@ -4137,7 +4137,7 @@ def _stream_http_raw_callback(
 ) -> tuple[str, str, list[dict[str, Any]], bool, str, bool]:
     """静默、可取消、回调驱动的方案 A HTTP 订阅流（供 TUI 与 Vertex AI 网关共用）。"""
     marker = "\n__HTTP_STATUS__:"
-    with tempfile.TemporaryDirectory(prefix="gagent_stream_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="agx_stream_") as tmpdir:
         os.chmod(tmpdir, 0o700)
         tdir = Path(tmpdir)
         body_path = _write_temp_secret_bytes(tdir, "body.json", body.encode("utf-8"))
@@ -4571,7 +4571,7 @@ def stream_gemini_turn(
         f"&AID=0&CI=0&TYPE=xmlhttp&%24httpHeaders={encoded_auth_hdrs}&t=1{authuser_qs}"
     )
 
-    with tempfile.TemporaryDirectory(prefix="gagent_wc_stream_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="agx_wc_stream_") as tmpdir:
         os.chmod(tmpdir, 0o700)
         back_cfg = _build_curl_config(url=back_url, method="GET", headers=base_headers, max_time=timeout)
         back_cfg_path = _write_temp_secret_bytes(Path(tmpdir), "back.cfg", back_cfg.encode("utf-8"))
@@ -4781,7 +4781,7 @@ def diagnose_cookie_failure(raw: str) -> str:
             "检测到浏览器 Copy as fetch 代码，Chrome 的 Copy as fetch 默认不包含 Cookie"
             "（只有 credentials: include）。请改选 Copy -> Copy as cURL 或 Copy as fetch (Node.js)。"
         )
-    if re.match(r"^(?:gemini-agent|gagent)\b", stripped, re.I) or (len(stripped) <= 100 and "=" not in stripped):
+    if re.match(r"^(?:agx|agx)\b", stripped, re.I) or (len(stripped) <= 100 and "=" not in stripped):
         preview = stripped if len(stripped) <= 60 else stripped[:57] + "..."
         return (
             f"当前输入内容是 {preview!r}（不是 Cookie）。"
@@ -4981,7 +4981,7 @@ def cmd_login(args: argparse.Namespace) -> int:
     if not state.get("logged_in") and not args.allow_unauth:
         print(
             "警告: 已保存 Cookie，但服务端判定当前会话未登录或已过期。"
-            "请确认浏览器已登录 https://gemini.google.com/agent 后重新运行 `gemini-agent login`。",
+            "请确认浏览器已登录 https://gemini.google.com/agent 后重新运行 `agx login`。",
             file=sys.stderr,
         )
         return 1
@@ -5030,7 +5030,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     defaults = get_effective_defaults(state)
     default_model_label = _resolve_default_model_label(defaults, state)
 
-    print(pal.header("Gemini Agent 本地状态"))
+    print(pal.header("agx 本地状态"))
     print(f"Cookie 文件: {COOKIE_FILE} ({pal.ok('存在') if COOKIE_FILE.exists() else pal.warn('不存在')})")
     print(
         f"Cookie 状态: 共 {health['total_keys']} 个键 | "
@@ -5038,7 +5038,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         f"WebChannel签名={pal.ok('可用') if health['signing_ok'] else pal.warn('不可用')}"
     )
     if not state.get("synced_at"):
-        print(pal.warn("同步缓存: 尚未初始化（请运行 `gemini-agent login` 完成首次同步）"))
+        print(pal.warn("同步缓存: 尚未初始化（请运行 `agx login` 完成首次同步）"))
         print(
             f"默认配置: 模型={pal.model(default_model_label)} | input={defaults['model']} | "
             f"mode_id={defaults['mode_id'] or '(自动)'} | "
@@ -5094,7 +5094,7 @@ def cmd_models(args: argparse.Namespace) -> int:
     models = state.get("available_models", [])
     default_model_label = _resolve_default_model_label(defaults, state)
 
-    print(pal.header("当前默认配置 (用 `gemini-agent use ...` 修改)"))
+    print(pal.header("当前默认配置 (用 `agx use ...` 修改)"))
     print(
         f"  模型={pal.model(default_model_label)} | input={defaults['model']} | "
         f"mode_id={defaults['mode_id'] or '(自动)'} | "
@@ -5112,7 +5112,7 @@ def cmd_models(args: argparse.Namespace) -> int:
             mid = item.get("id", "")
             print(f"  - {pal.model(f'{disp:14s}')}  {pal.ok(f'{alias_str:24s}')}  {pal.meta(f'[{mid} | {cat_tag}]')}")
     else:
-        print(pal.warn("当前未获取到账号实时模型列表，可运行 `gemini-agent sync` 刷新。"))
+        print(pal.warn("当前未获取到账号实时模型列表，可运行 `agx sync` 刷新。"))
 
     cat_to_live_names: dict[str, list[str]] = {}
     if isinstance(models, list):
@@ -5219,7 +5219,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
 
     prompt = args.prompt
     raw_conv_arg = getattr(args, "conversation_id", None)
-    # 解歧 `gagent chat -r "提示词"`：当 -r (nargs='?') 误吞了唯一位置提示词且并非会话标识时自动回填
+    # 解歧 `agx chat -r "提示词"`：当 -r (nargs='?') 误吞了唯一位置提示词且并非会话标识时自动回填
     if (
         prompt is None
         and isinstance(raw_conv_arg, str)
@@ -5238,7 +5238,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
 
     if prompt is None or prompt == "-":
         if sys.stdin.isatty():
-            print("请提供提示词，例如: gemini-agent chat \"你好\"，或通过管道传入。", file=sys.stderr)
+            print("请提供提示词，例如: agx chat \"你好\"，或通过管道传入。", file=sys.stderr)
             return 1
         prompt = sys.stdin.read().strip()
     if not prompt:
@@ -5254,7 +5254,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
 
     if not state.get("logged_in") and not args.allow_unauth:
         print(
-            "当前状态为未登录。请先运行 `gemini-agent login` 导入 Cookie 并同步，"
+            "当前状态为未登录。请先运行 `agx login` 导入 Cookie 并同步，"
             "或传入 --allow-unauth 仅做协议层探活。",
             file=sys.stderr,
         )
@@ -5461,7 +5461,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         print("")
 
     if not state.get("logged_in") and not args.allow_unauth:
-        print("当前状态为未登录，请先执行 `gemini-agent login` 或加 --allow-unauth 探活。", file=sys.stderr)
+        print("当前状态为未登录，请先执行 `agx login` 或加 --allow-unauth 探活。", file=sys.stderr)
         return 1
 
     filter_obj = (
@@ -5866,7 +5866,7 @@ class ReplSession:
         arg = arg.strip()
 
         if cmd_l in ("/exit", "/quit", "/q"):
-            print(pal.meta("已退出 Gemini Agent 交互模式。"))
+            print(pal.meta("已退出 agx 交互模式。"))
             return False
 
         if cmd_l in ("/help", "/", "/?"):
@@ -6186,7 +6186,7 @@ def _render_repl_banner(session: ReplSession) -> None:
     content_max = max(_display_width(r) for r in raw_rows)
     inner_w = max(min(max(term_w - 2, 58), 78) - 2, content_max + 2)
 
-    title_tag = " ✦ Gemini Agent "
+    title_tag = " ✦ agx "
     right_dashes = max(2, inner_w - 2 - _display_width(title_tag))
     top_border = f"{pal.rule('╭──')}{pal.accent(title_tag)}{pal.rule('─' * right_dashes + '╮')}"
     bottom_border = pal.rule(f"╰{'─' * inner_w}╯")
@@ -6411,7 +6411,7 @@ def _cmd_classic_repl(args: argparse.Namespace) -> int:
 
     if not state.get("logged_in") and not getattr(args, "allow_unauth", False):
         print(
-            "当前状态为未登录。请先运行 `gemini-agent login` 导入 Cookie 并同步，"
+            "当前状态为未登录。请先运行 `agx login` 导入 Cookie 并同步，"
             "或传入 --allow-unauth 仅做协议层探活。",
             file=sys.stderr,
         )
@@ -6571,8 +6571,8 @@ def _add_chat_runtime_options(subparser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     """构建 CLI 参数解析器。"""
     parser = argparse.ArgumentParser(
-        prog="gemini-agent",
-        description="Gemini Agent 终端客户端（支持 Claude Code 风格连续交互、Thinking 流式、彩色排版与模型切换）",
+        prog="agx",
+        description="agx 终端客户端（支持 Claude Code 风格连续交互、Thinking 流式、彩色排版与模型切换）",
     )
     parser.add_argument(
         "--color",
@@ -6638,7 +6638,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_color_option(p_use)
     p_use.set_defaults(func=cmd_use)
 
-    p_chat = sub.add_parser("chat", help="发起 Gemini Agent 对话（加 -i 可直接进入交互 TUI）")
+    p_chat = sub.add_parser("chat", help="发起 agx 对话（加 -i 可直接进入交互 TUI）")
     p_chat.add_argument("prompt", nargs="?", help="发送给 Agent 的提示词文本（传 - 或留空可从标准输入管道读取）")
     p_chat.add_argument("--dm", action="store_true", help="标记为 Agent Direct Message")
     p_chat.add_argument("--continue", dest="cont", action="store_true", help="沿用上次缓存的会话继续对话")
@@ -6757,7 +6757,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _route_cli_argv(argv: list[str]) -> list[str] | None:
-    """将裸调用与直接传参（如 `gagent` 或 `gagent -m carbon -e high`）路由到交互模式 repl。"""
+    """将裸调用与直接传参（如 `agx` 或 `agx -m carbon -e high`）路由到交互模式 repl。"""
     if any(tok in ("-h", "--help") for tok in argv):
         return argv
     idx = 0

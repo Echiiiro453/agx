@@ -45,7 +45,7 @@ from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
-import gemini_agent as ga
+import agx_cli as ga
 import interactive_support as isup
 import vertex_gateway as vg
 
@@ -1199,7 +1199,7 @@ class GeminiTuiApp:
         self.app.ttimeoutlen = 0.05
 
     def _reload_auth_if_changed(self) -> None:
-        """检测外部是否更新了 cookie.txt / session_state.json（如另开终端执行 gagent login）并热同步。"""
+        """检测外部是否更新了 cookie.txt / session_state.json（如另开终端执行 agx login）并热同步。"""
         csig = vg._LiveRuntimeStore._safe_sig(ga.COOKIE_FILE)
         if csig != self._cookie_sig:
             self.cookie_str = ga.load_cookie()
@@ -1311,7 +1311,7 @@ class GeminiTuiApp:
             else:
                 gw_pill = ("class:topbar.off", " ○ GW:OFF ")
             left: StyleAndTextTuples = [
-                ("class:topbar.brand", " ✦ Gemini Agent TUI "),
+                ("class:topbar.brand", " ✦ agx TUI "),
                 ("class:topbar.dim", "│ "),
                 ("class:topbar.model", model_disp),
                 ("class:topbar.dim", " · "),
@@ -1333,7 +1333,7 @@ class GeminiTuiApp:
             else:
                 gw_pill = ("class:topbar.off", " ○ GW:OFF ")
             left = [
-                ("class:topbar.brand", " ✦ Gemini TUI "),
+                ("class:topbar.brand", " ✦ agx TUI "),
                 ("class:topbar.dim", "│ "),
                 ("class:topbar.model", short_model),
                 ("class:topbar.dim", " · "),
@@ -2704,7 +2704,7 @@ class GeminiTuiApp:
                 self.add_notice("Vertex AI 网关已停止", ["内置 HTTP 服务已优雅关闭。"], level="ok")
                 self.flash("Vertex 网关已停止")
             else:
-                self.add_notice("提示", ["当前 TUI 内置网关未运行（若为后台守护进程请用 `gagent gateway stop`）。"], level="warn")
+                self.add_notice("提示", ["当前 TUI 内置网关未运行（若为后台守护进程请用 `agx gateway stop`）。"], level="warn")
             self.touch()
             return
 
@@ -3457,7 +3457,7 @@ def run_tui(args: argparse.Namespace) -> int:
 
     if not state.get("logged_in") and not getattr(args, "allow_unauth", False):
         print(
-            "当前状态为未登录。请先运行 `gemini-agent login` 导入 Cookie 并同步，"
+            "当前状态为未登录。请先运行 `agx login` 导入 Cookie 并同步，"
             "或传入 --allow-unauth 仅做协议层探活。",
             file=sys.stderr,
         )

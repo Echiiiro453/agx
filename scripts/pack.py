@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Deterministic, privacy-clean single-file bundler for gagent.
+"""Deterministic, privacy-clean single-file bundler for agx.
 
 Outputs:
-1. bin/gagent    — Standalone executable binary archive (PEP 441 zipapp, chmod +x).
-2. bin/gagent.sh — Self-contained pure-ASCII single-file Bash command script (chmod +x).
+1. bin/agx    — Standalone executable binary archive (PEP 441 zipapp, chmod +x).
+2. bin/agx.sh — Self-contained pure-ASCII single-file Bash command script (chmod +x).
 
 All local file timestamps, UID/GID extra headers, and host path metadata are stripped
 so builds are 100% reproducible and leak zero build-machine fingerprints.
@@ -25,7 +25,7 @@ BIN_DIR = REPO_ROOT / "bin"
 FIXED_ZIP_DT = (2026, 1, 1, 0, 0, 0)
 MODULES = (
     "__main__.py",
-    "gemini_agent.py",
+    "agx_cli.py",
     "interactive_support.py",
     "mcp_http.py",
     "mcp_server.py",
@@ -34,19 +34,19 @@ MODULES = (
 )
 
 BASH_TEMPLATE = """#!/usr/bin/env bash
-# gagent — Self-contained single-file Bash executable command
+# agx — Self-contained single-file Bash executable command
 # Checksum (SHA-256): __SHA256__
 set -euo pipefail
 
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "gagent: python3 is required (>= 3.10)." >&2
+  echo "agx: python3 is required (>= 3.10)." >&2
   exit 1
 fi
 
 ARCHIVE_SHA256="__SHA256__"
 SHORT_HASH="__SHORT_HASH__"
-CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/gagent"
-CACHE_BIN="${CACHE_ROOT}/gagent-${SHORT_HASH}.pyz"
+CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/agx"
+CACHE_BIN="${CACHE_ROOT}/agx-${SHORT_HASH}.pyz"
 
 _needs_extract=1
 if [ -f "${CACHE_BIN}" ] && [ -x "${CACHE_BIN}" ]; then
@@ -60,7 +60,7 @@ if [ "${_needs_extract}" -eq 1 ]; then
   mkdir -p "${CACHE_ROOT}"
   chmod 700 "${CACHE_ROOT}" 2>/dev/null || true
   _tmp_bin="${CACHE_BIN}.tmp.$$"
-  python3 - "${_tmp_bin}" "${ARCHIVE_SHA256}" <<'__GAGENT_PAYLOAD_EOF__'
+  python3 - "${_tmp_bin}" "${ARCHIVE_SHA256}" <<'__AGX_PAYLOAD_EOF__'
 import base64, hashlib, os, sys
 target, expected = sys.argv[1], sys.argv[2]
 B64_DATA = \"\"\"
@@ -69,7 +69,7 @@ __BASE64_PAYLOAD__
 raw = b"#!/usr/bin/env python3\\n" + base64.b64decode(B64_DATA)
 actual = hashlib.sha256(raw).hexdigest()
 if actual != expected:
-    raise SystemExit(f"gagent integrity check failed: expected {expected}, got {actual}")
+    raise SystemExit(f"agx integrity check failed: expected {expected}, got {actual}")
 fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
 try:
     os.write(fd, raw)
@@ -77,7 +77,7 @@ try:
 finally:
     os.close(fd)
 os.chmod(target, 0o700)
-__GAGENT_PAYLOAD_EOF__
+__AGX_PAYLOAD_EOF__
   mv -f "${_tmp_bin}" "${CACHE_BIN}"
 fi
 
@@ -110,7 +110,7 @@ def main() -> int:
     sha256_hex = hashlib.sha256(binary_bytes).hexdigest()
     short_hash = sha256_hex[:12]
 
-    out_bin = BIN_DIR / "gagent"
+    out_bin = BIN_DIR / "agx"
     out_bin.write_bytes(binary_bytes)
     os.chmod(out_bin, 0o755)
 
@@ -120,7 +120,7 @@ def main() -> int:
         .replace("__SHORT_HASH__", short_hash)
         .replace("__BASE64_PAYLOAD__", b64_lines)
     )
-    out_sh = BIN_DIR / "gagent.sh"
+    out_sh = BIN_DIR / "agx.sh"
     out_sh.write_bytes(bash_script.encode("utf-8"))
     os.chmod(out_sh, 0o755)
 

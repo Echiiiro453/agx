@@ -391,7 +391,7 @@ def fetch_conversation_turns(
     timeout: int = 20,
 ) -> list[dict[str, Any]]:
     """通过只读 batchexecute hNvQHb 拉取指定会话历史轮次（按时间正序：旧 -> 新）。"""
-    import gemini_agent as ga
+    import agx_cli as ga
 
     cid = str(conv_id or "").strip()
     if not cid:
@@ -485,7 +485,7 @@ def hydrate_summary_interactive_prompts(
     history_limit: int = 3,
 ) -> dict[str, Any]:
     """为单轮 summary 补充提取正文 XML 选项，并在需要时通过 hNvQHb 补齐 151/154 交互卡片。"""
-    import gemini_agent as ga
+    import agx_cli as ga
 
     if not isinstance(summary, dict) or not summary:
         return summary
@@ -555,7 +555,7 @@ def hydrate_summary_interactive_prompts(
 
 def _extract_share_title(share_url: str, timeout: int = 15) -> str:
     """只读跟踪分享短链重定向并提取页面标题（严格限制 HTTPS 协议，去除 Gemini 前缀与控制字符）。"""
-    import gemini_agent as ga
+    import agx_cli as ga
 
     raw_html = ga.run_curl(
         ["-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", share_url],
@@ -592,7 +592,7 @@ def fetch_account_conversations(
     timeout: int = 20,
 ) -> dict[str, Any]:
     """通过只读 batchexecute MaZiqc 拉取账号下的历史会话列表（含下一页游标）。"""
-    import gemini_agent as ga
+    import agx_cli as ga
 
     filter_obj = (
         [None, None, 1, None, None, None, None, None, None, 1]
@@ -709,7 +709,7 @@ def _search_account_conversations_by_title(
     page_size: int = 30,
 ) -> dict[str, Any] | None:
     """分页调用 MaZiqc (--all 范围) 按标题查找当前账号下匹配的会话 ID。"""
-    import gemini_agent as ga
+    import agx_cli as ga
 
     want_exact = title.strip()
     want_norm = _normalize_title_key(title)
@@ -793,7 +793,7 @@ def resolve_conversation_target(
             if not matched:
                 raise ValueError(
                     f'分享链接标题为 "{share_title}"，但在当前账号最近会话中未找到同名对话。'
-                    "若这是他人分享的只读快照，请先在浏览器打开该链接并点击“继续此对话”克隆到你的账号，再用 `gagent list --all` 获取新 ID。"
+                    "若这是他人分享的只读快照，请先在浏览器打开该链接并点击“继续此对话”克隆到你的账号，再用 `agx list --all` 获取新 ID。"
                 )
             conv_id = str(matched["id"])
             title = str(matched.get("title") or share_title)
@@ -1136,9 +1136,9 @@ def export_conversation_markdown(
     from pathlib import Path
 
     safe_cid = re.sub(r"[^A-Za-z0-9_-]+", "_", conv_id or "session")
-    target = Path(out_path).expanduser() if out_path else (Path.cwd() / f"gemini-export-{safe_cid}.md")
+    target = Path(out_path).expanduser() if out_path else (Path.cwd() / f"agx-export-{safe_cid}.md")
     if target.exists() and target.is_dir() and not target.is_symlink():
-        target = target / f"gemini-export-{safe_cid}.md"
+        target = target / f"agx-export-{safe_cid}.md"
     if target.is_symlink() or (target.exists() and not target.is_file()):
         raise ValueError(f"拒绝写入非常规文件或符号链接: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)

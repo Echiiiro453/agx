@@ -7,8 +7,8 @@
 
 八层纵深安全防御（防止公网扫描器发现、爆破、跨站劫持与未授权连接）：
 - 防线 1: 192-bit 隐藏能力路径前缀 (`/<path_secret>/...`)，错误路径静默返回零特征空体 404（防 CT 日志扫描器探测）。
-- 防线 2: 256-bit 主密钥 (`gmk_...`) + 无状态 HMAC-SHA256 限时/限权/限 IP 子令牌 (`gmt1.<payload>.<sig>`)。
-- 防线 3: URL 查询参数 `?token=` 默认禁用；显式开启时架构级强制仅接受带过期时间的短命子令牌 `gmt1.`，严禁传永久主密钥。
+- 防线 2: 256-bit 主密钥 (`agk_...`) + 无状态 HMAC-SHA256 限时/限权/限 IP 子令牌 (`agt1.<payload>.<sig>`)。
+- 防线 3: URL 查询参数 `?token=` 默认禁用；显式开启时架构级强制仅接受带过期时间的短命子令牌 `agt1.`，严禁传永久主密钥。
 - 防线 4: IP 滑动窗口自动封禁（Fail2Ban：5 分钟累计 5 次错误路径或鉴权失败自动封禁 15 分钟，仅采信本地回环反代 XFF）。
 - 防线 5: 严格 Host 与浏览器 Origin 白名单校验（默认拦截一切跨域浏览器 Origin，免疫 DNS Rebinding 与 CSRF）。
 - 防线 6: 连接读超时 (15s)、请求体硬上限 (512 KB)、最大活跃会话 (64) 与最大并发 SSE 流 (16) 配额保护。
@@ -45,7 +45,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-import gemini_agent as ga
+import agx_cli as ga
 import mcp_server as ms
 
 DEFAULT_MCP_HTTP_HOST = "127.0.0.1"
@@ -127,11 +127,11 @@ def _b64u_decode(text: str) -> bytes:
 
 
 def _generate_path_secret() -> str:
-    return f"mcp_{secrets.token_urlsafe(24)}"
+    return f"agx_{secrets.token_urlsafe(24)}"
 
 
 def _generate_master_key() -> str:
-    return f"gmk_{secrets.token_urlsafe(32)}"
+    return f"agk_{secrets.token_urlsafe(32)}"
 
 
 def _generate_signing_secret() -> str:
@@ -281,7 +281,7 @@ def issue_ephemeral_token(
     scope: str = "full",
     cidr: str = "",
 ) -> dict[str, Any]:
-    """签发无状态 HMAC-SHA256 防篡改限时子令牌 (`gmt1.<payload>.<sig>`)。"""
+    """签发无状态 HMAC-SHA256 防篡改限时子令牌 (`agt1.<payload>.<sig>`)。"""
     if scope not in ("readonly", "full"):
         raise ValueError("scope 仅支持 'readonly' 或 'full'。")
     norm_cidr = ""
@@ -290,7 +290,7 @@ def issue_ephemeral_token(
         norm_cidr = str(net)
     signing_secret = str(cfg.get("signing_secret") or "")
     if not signing_secret:
-        raise RuntimeError("配置缺少 signing_secret，请先运行 `gagent mcp-http init`。")
+        raise RuntimeError("配置缺少 signing_secret，请先运行 `agx mcp-http init`。")
 
     now = int(time.time())
     exp = now + int(ttl_seconds)
@@ -309,7 +309,7 @@ def issue_ephemeral_token(
     payload_b64 = _b64u_encode(payload_bytes)
     sig = hmac.new(signing_secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
     sig_b64 = _b64u_encode(sig)
-    token = f"gmt1.{payload_b64}.{sig_b64}"
+    token = f"agt1.{payload_b64}.{sig_b64}"
     exp_iso = datetime.datetime.fromtimestamp(exp, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "token": token,
@@ -355,8 +355,8 @@ def verify_access_token(
         hmac.compare_digest(b"dummy_a", b"dummy_b")
         return False, "missing_token", "readonly", ""
 
-    # 分支 1：永久主密钥 gmk_...
-    if tok.startswith("gmk_"):
+    # 分支 1：永久主密钥 agk_...
+    if tok.startswith("agk_"):
         if via_query:
             # 架构铁律：URL 查询参数严禁传永久主密钥，防止 URL 日志泄漏
             hmac.compare_digest(tok.encode("utf-8"), master.encode("utf-8"))
@@ -368,8 +368,8 @@ def verify_access_token(
         eff_scope = "readonly" if gw_ro else "full"
         return True, "ok", eff_scope, fp
 
-    # 分支 2：无状态 HMAC-SHA256 限时子令牌 gmt1.<payload>.<sig>
-    if tok.startswith("gmt1."):
+    # 分支 2：无状态 HMAC-SHA256 限时子令牌 agt1.<payload>.<sig>
+    if tok.startswith("agt1."):
         parts = tok.split(".")
         if len(parts) != 3 or not parts[1] or not parts[2]:
             hmac.compare_digest(b"dummy_a", b"dummy_b")
@@ -1246,7 +1246,7 @@ def run_foreground_server(
             f"安全防线: 192-bit 隐藏路径 | HMAC 限时令牌 | Fail2Ban({FAIL2BAN_MAX_FAILURES}次/{int(FAIL2BAN_BAN_SECONDS//60)}m封禁) | "
             f"Origin 隔离 | 只读={cfg.get('read_only')} | 空闲熔断={idle_min or '关闭'}m"
         )
-        print(p.meta("提示: 在另一终端运行 `gagent mcp-http token --ttl 30m` 签发短期云端接入令牌；按 Ctrl+C 停止。"), flush=True)
+        print(p.meta("提示: 在另一终端运行 `agx mcp-http token --ttl 30m` 签发短期云端接入令牌；按 Ctrl+C 停止。"), flush=True)
 
     try:
         srv.serve_forever(poll_interval=0.5)
@@ -1263,7 +1263,7 @@ def run_foreground_server(
 
 
 # ---------------------------------------------------------------------------
-# CLI 子命令实现 (`gagent mcp-http ...`)
+# CLI 子命令实现 (`agx mcp-http ...`)
 # ---------------------------------------------------------------------------
 
 def _print_status_card(cfg: dict[str, Any], *, show_secrets: bool, pal: Any) -> None:
@@ -1280,12 +1280,12 @@ def _print_status_card(cfg: dict[str, Any], *, show_secrets: bool, pal: Any) -> 
         k: v.replace(cfg["path_secret"], sec_disp) for k, v in urls.items()
     }
 
-    print(pal.header("gagent 加固型远程 HTTP MCP 网关状态"))
+    print(pal.header("agx 加固型远程 HTTP MCP 网关状态"))
     badge = pal.ok(f"运行中 (PID={pid or '外部'})") if running else pal.warn("未启动")
     print(f"运行状态:     {badge} | 绑定={cfg['host']}:{cfg['port']}")
     print(f"安全策略:     只读模式={'开启' if cfg.get('read_only') else '关闭'} | URL传参={'仅限短期子令牌' if cfg.get('allow_query_token') else '禁用(仅Header)'} | 空闲熔断={cfg.get('idle_timeout_minutes') or '关闭'} 分钟")
     print(f"隐藏路径前缀: /{sec_disp}")
-    print(f"主 Bearer Key:{key_disp}  (建议仅本机管理用，给云端请用 `gagent mcp-http token --ttl 30m` 签发短期令牌)")
+    print(f"主 Bearer Key:{key_disp}  (建议仅本机管理用，给云端请用 `agx mcp-http token --ttl 30m` 签发短期令牌)")
     print(f"本地 MCP URL: {pal.model(display_urls['local_mcp'])}")
     print(f"公网 MCP URL: {pal.model(display_urls['public_mcp'])}")
     if health:
@@ -1295,7 +1295,7 @@ def _print_status_card(cfg: dict[str, Any], *, show_secrets: bool, pal: Any) -> 
     print(f"  开启: {cmd_Preview}")
     print(f"  关闭: {f_cmds['funnel_all_off']}")
     if not show_secrets:
-        print(pal.meta("（追加 --show-secrets 查看完整隐藏路径与主密钥，或直接运行 `gagent mcp-http token` 生成完整云端连接串）"))
+        print(pal.meta("（追加 --show-secrets 查看完整隐藏路径与主密钥，或直接运行 `agx mcp-http token` 生成完整云端连接串）"))
 
 
 def cmd_mcp_http(args: argparse.Namespace) -> int:
@@ -1365,7 +1365,7 @@ def cmd_mcp_http(args: argparse.Namespace) -> int:
                 stderr=log_fd,
                 start_new_session=True,
                 close_fds=True,
-                env={**os.environ, "GEMINI_AGENT_HOME": str(ga.BASE_DIR)},
+                env={**os.environ, "AGX_HOME": str(ga.BASE_DIR)},
             )
         finally:
             os.close(log_fd)
@@ -1427,7 +1427,7 @@ def cmd_mcp_http(args: argparse.Namespace) -> int:
             return 0
 
         print(pal.header("已签发限时受控 MCP 接入令牌（发给云端使用，到期自动失效）"))
-        print(f"令牌 ID (JTI): {pal.meta(tok_info['jti'])}  (可随时用 `gagent mcp-http revoke {tok_info['jti']}` 提前吊销)")
+        print(f"令牌 ID (JTI): {pal.meta(tok_info['jti'])}  (可随时用 `agx mcp-http revoke {tok_info['jti']}` 提前吊销)")
         print(f"权限范围:      {pal.model(tok_info['scope'])} | 过期时间(UTC): {pal.warn(tok_info['expires_at_utc'])} (TTL={args.ttl})")
         if tok_info["cidr"]:
             print(f"绑定来源网段:  {pal.model(tok_info['cidr'])}")

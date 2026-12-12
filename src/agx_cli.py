@@ -2553,6 +2553,203 @@ def extract_frame_snapshot(item: dict[str, Any]) -> dict[str, Any]:
     return snap
 
 
+_TOKEN_SCAN_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]"
+    r"|[A-Za-z]+"
+    r"|[0-9]+"
+    r"|\n[ \t]*"
+    r"|[^\s\w]",
+)
+
+
+def estimate_gemini_tokens(text: str) -> int:
+    """零依赖估算 Gemini SentencePiece 256k 词表下的 Token 数量（兼顾中英日韩、代码与数学符号）。"""
+    if not text:
+        return 0
+    total = 0.0
+    for m in _TOKEN_SCAN_RE.finditer(text):
+        tok = m.group(0)
+        c0 = ord(tok[0])
+        if c0 >= 0x3040:
+            total += 0.68
+        elif (65 <= c0 <= 90) or (97 <= c0 <= 122):
+            ln = len(tok)
+            total += 1.0 if ln <= 4 else (1.0 + (ln - 4) / 4.2)
+        elif 48 <= c0 <= 57:
+            total += max(1, (len(tok) + 2) // 3)
+        elif c0 == 10:
+            total += 0.5
+        else:
+            total += 0.65
+    return max(1, int(round(total)))
+
+
+def format_token_count_short(count: int) -> str:
+    """将 Token 数格式化为紧凑字符串（如 642 或 1.3K）。"""
+    n = max(0, int(count or 0))
+    if n >= 10000:
+        return f"{n / 1000.0:.1f}K"
+    if n >= 1000:
+        return f"{n / 1000.0:.2f}K".rstrip("0").rstrip(".") + "K" if False else f"{n / 1000.0:.1f}K"
+    return str(n)
+
+
+class StreamSpeedTracker:
+    """毫秒级流式 Token 生成与自回归解码测速器（剥离末尾沙盒收尾空转与 TCP 粘包假峰值）。"""
+
+    MIN_PEAK_WINDOW_SEC = 0.45
+    SLIDING_WINDOW_SEC = 2.0
+
+    def __init__(self, start_ts: float | None = None) -> None:
+        self.start_ts: float = start_ts if start_ts is not None else time.monotonic()
+        self.routed_ts: float | None = None
+        self.first_thought_ts: float | None = None
+        self.first_text_ts: float | None = None
+        self.last_text_growth_ts: float | None = None
+        self.first_text_tokens: int = 0
+        self.output_tokens: int = 0
+        self.output_chars: int = 0
+        self.visible_thought_tokens: int = 0
+        self._last_text_len: int = 0
+        self._last_thought_chars: int = 0
+        self._samples: list[tuple[float, int]] = []
+        self.live_tps: float = 0.0
+        self.peak_tps: float = 0.0
+
+    def observe_snapshot(self, snap: dict[str, Any], now: float | None = None) -> None:
+        ts = now if now is not None else time.monotonic()
+        if self.routed_ts is None:
+            self.routed_ts = ts
+
+        thoughts = snap.get("thoughts") or []
+        if thoughts:
+            if self.first_thought_ts is None:
+                self.first_thought_ts = ts
+            joined_th = "\n".join(str(x) for x in thoughts if x)
+            if len(joined_th) > self._last_thought_chars:
+                self._last_thought_chars = len(joined_th)
+                self.visible_thought_tokens = estimate_gemini_tokens(joined_th)
+
+        txt = str(snap.get("text") or "")
+        if txt and len(txt) > self._last_text_len:
+            self._last_text_len = len(txt)
+            self.output_chars = len(txt)
+            cur_toks = estimate_gemini_tokens(txt)
+            if cur_toks < self.output_tokens:
+                cur_toks = self.output_tokens
+            self.output_tokens = cur_toks
+            self.last_text_growth_ts = ts
+            if self.first_text_ts is None:
+                self.first_text_ts = ts
+                self.first_text_tokens = cur_toks
+                self._samples = [(ts, cur_toks)]
+            else:
+                # 合并 20ms 内的同一 TCP 分块粘包帧，消除除零飙高假峰值
+                if self._samples and (ts - self._samples[-1][0]) < 0.02:
+                    self._samples[-1] = (self._samples[-1][0], cur_toks)
+                else:
+                    self._samples.append((ts, cur_toks))
+                cutoff = ts - self.SLIDING_WINDOW_SEC
+                while len(self._samples) > 2 and self._samples[0][0] < cutoff:
+                    self._samples.pop(0)
+
+                base_ts, base_tok = self._samples[0]
+                win_dt = ts - base_ts
+                delta_tok = cur_toks - base_tok
+                if win_dt >= self.MIN_PEAK_WINDOW_SEC and delta_tok > 0:
+                    rate = delta_tok / win_dt
+                    self.live_tps = rate
+                    if rate > self.peak_tps:
+                        self.peak_tps = rate
+                elif (ts - self.first_text_ts) >= 0.12 and (cur_toks > self.first_text_tokens):
+                    self.live_tps = (cur_toks - self.first_text_tokens) / (ts - self.first_text_ts)
+
+    def finalize_with_text(self, final_text: str) -> None:
+        if final_text and len(final_text) > self._last_text_len:
+            now = time.monotonic()
+            self._last_text_len = len(final_text)
+            self.output_chars = len(final_text)
+            self.output_tokens = max(self.output_tokens, estimate_gemini_tokens(final_text))
+            if self.first_text_ts is None:
+                self.first_text_ts = now
+                self.first_text_tokens = self.output_tokens
+            self.last_text_growth_ts = now
+
+    def snapshot(self, *, finished: bool = False, end_ts: float | None = None) -> dict[str, Any]:
+        now = end_ts if end_ts is not None else time.monotonic()
+        total_s = max(0.001, now - self.start_ts)
+        ttfr_s = round(max(0.0, self.routed_ts - self.start_ts), 2) if self.routed_ts is not None else None
+        ttft_s = round(max(0.0, self.first_text_ts - self.start_ts), 2) if self.first_text_ts is not None else None
+        think_anchor = self.routed_ts if self.routed_ts is not None else self.start_ts
+        if self.first_text_ts is not None:
+            thinking_s = max(0.0, self.first_text_ts - think_anchor)
+        elif self.first_thought_ts is not None:
+            thinking_s = max(0.0, now - think_anchor)
+        else:
+            thinking_s = 0.0
+
+        decode_span = 0.0
+        decode_tps = 0.0
+        if self.first_text_ts is not None and self.last_text_growth_ts is not None:
+            decode_span = max(0.0, self.last_text_growth_ts - self.first_text_ts)
+            delta_tok = max(0, self.output_tokens - self.first_text_tokens)
+            if decode_span >= 0.12 and delta_tok >= 2:
+                decode_tps = round(delta_tok / decode_span, 1)
+
+        live_tps = round(self.live_tps, 1) if self.live_tps > 0 else decode_tps
+        if not finished and self.last_text_growth_ts is not None and (now - self.last_text_growth_ts) > 2.5:
+            live_tps = decode_tps
+        peak_tps = round(max(self.peak_tps, decode_tps), 1) if (self.peak_tps > 0 or decode_tps > 0) else 0.0
+        e2e_tps = round(self.output_tokens / total_s, 1) if self.output_tokens > 0 else 0.0
+
+        ref_tps = decode_tps if decode_tps >= 25.0 else 125.0
+        est_hidden_thought_tok = (
+            max(self.visible_thought_tokens, int(round(thinking_s * ref_tps)))
+            if (self.first_thought_ts is not None and thinking_s >= 1.0)
+            else self.visible_thought_tokens
+        )
+
+        return {
+            "output_tokens_est": self.output_tokens,
+            "output_chars": self.output_chars,
+            "visible_thought_tokens_est": self.visible_thought_tokens,
+            "hidden_thought_tokens_est": est_hidden_thought_tok,
+            "live_tokens_per_sec": live_tps,
+            "decode_tokens_per_sec": decode_tps,
+            "peak_tokens_per_sec": peak_tps,
+            "e2e_tokens_per_sec": e2e_tps,
+            "ttfr_seconds": ttfr_s,
+            "ttft_seconds": ttft_s,
+            "thinking_seconds": round(thinking_s, 2),
+            "decode_window_seconds": round(decode_span, 2),
+            "total_seconds": round(total_s, 2),
+        }
+
+
+def format_telemetry_badges(tel: dict[str, Any] | None) -> list[str]:
+    """将单轮遥测快照格式化为紧凑底栏徽标列表（无冗余解释小字）。"""
+    if not isinstance(tel, dict):
+        return []
+    out_tok = int(tel.get("output_tokens_est") or 0)
+    if out_tok <= 0:
+        return []
+    badges: list[str] = [f"出 {format_token_count_short(out_tok)} tok"]
+    dec_tps = float(tel.get("decode_tokens_per_sec") or 0.0)
+    peak_tps = float(tel.get("peak_tokens_per_sec") or 0.0)
+    e2e_tps = float(tel.get("e2e_tokens_per_sec") or 0.0)
+    ttft_s = tel.get("ttft_seconds")
+    if dec_tps > 0:
+        if peak_tps > dec_tps * 1.08:
+            badges.append(f"解码 {dec_tps:.1f} t/s (峰值 {peak_tps:.0f})")
+        else:
+            badges.append(f"解码 {dec_tps:.1f} t/s")
+    if e2e_tps > 0:
+        badges.append(f"端到端 {e2e_tps:.1f} t/s")
+    if isinstance(ttft_s, (int, float)) and float(ttft_s) >= 1.0:
+        badges.append(f"首字 {float(ttft_s):.1f}s")
+    return badges
+
+
 def format_error_code(err: dict[str, Any]) -> str:
     """规范提取并格式化 GraphQL / BardErrorInfo / Google API 单数 error 错误码（去除 1061.0 尾零）。"""
     code: Any = err.get("code")
@@ -2756,6 +2953,7 @@ class LiveStreamPrinter:
         )
 
         self.start_ts = time.monotonic()
+        self.speed_tracker = StreamSpeedTracker(self.start_ts)
         self.thought_start_ts: float | None = None
         self.thought_closed = False
         self.thought_at_line_start = True
@@ -3064,9 +3262,10 @@ class LiveStreamPrinter:
                 self.line_flushed_partial = True
 
     def on_frame(self, item: dict[str, Any]) -> None:
+        snap = extract_frame_snapshot(item)
+        self.speed_tracker.observe_snapshot(snap)
         if not self.enabled:
             return
-        snap = extract_frame_snapshot(item)
         if not self.started_text:
             for st in snap["status_updates"]:
                 if st not in self.seen_statuses:
@@ -3303,6 +3502,9 @@ def _finalize_chat_turn(
             return 1
 
         summary = _hydrate(summarize_graphql_items(collected_items, state))
+        live_printer.speed_tracker.finalize_with_text(str(summary.get("text") or ""))
+        tel = live_printer.speed_tracker.snapshot(finished=True)
+        summary["telemetry"] = tel
         print_summary(
             summary,
             http_status=http_status,
@@ -3315,9 +3517,12 @@ def _finalize_chat_turn(
             prompt=prompt,
             state=state,
         )
+        tel_badges = format_telemetry_badges(tel)
+        if tel_badges:
+            print(f"{pal.meta('生成遥测:')} {pal.model(' · '.join(tel_badges))} {pal.meta(f'· 总 {elapsed:.1f}s')}")
         failed = timed_out or summary_is_failure(summary, http_status=http_status)
         if result_out is not None:
-            result_out.update({"summary": summary, "meta": meta, "elapsed": elapsed, "failed": failed})
+            result_out.update({"summary": summary, "meta": meta, "elapsed": elapsed, "failed": failed, "telemetry": tel})
         if timed_out:
             label = "流式连接" if channel_label == "http" else "WebChannel 流式连接"
             print(f"警告: {label}达到 {args.timeout}s 超时限制，上方为已捕获的部分结果。", file=sys.stderr)
@@ -3344,6 +3549,9 @@ def _finalize_chat_turn(
         return 1
 
     summary = _hydrate(summarize_graphql_items(collected_items, state))
+    live_printer.speed_tracker.finalize_with_text(str(summary.get("text") or ""))
+    tel = live_printer.speed_tracker.snapshot(finished=True)
+    summary["telemetry"] = tel
     if summary.get("thoughts") and not live_printer.emitted_thought_text:
         if thinking_mode == "expanded":
             hdr_meta = " · ".join(p for p in (meta["model_display"], str(meta.get("effort_input") or "auto")) if p)
@@ -3391,7 +3599,7 @@ def _finalize_chat_turn(
     failed = timed_out or summary_is_failure(summary, http_status=http_status)
     actual_model = summary.get("modelAttributionName") or meta["model_display"]
     cid = summary.get("conversationId") or ""
-    foot_parts = [actual_model, str(meta.get("effort_input") or "auto"), f"{elapsed:.1f}s"]
+    foot_parts = [actual_model, str(meta.get("effort_input") or "auto"), *format_telemetry_badges(tel), f"{elapsed:.1f}s"]
     if cid:
         foot_parts.append(cid)
     mark = pal.error("✗") if failed else pal.ok("✓")
@@ -3401,7 +3609,7 @@ def _finalize_chat_turn(
     print("")
 
     if result_out is not None:
-        result_out.update({"summary": summary, "meta": meta, "elapsed": elapsed, "failed": failed})
+        result_out.update({"summary": summary, "meta": meta, "elapsed": elapsed, "failed": failed, "telemetry": tel})
     return 1 if failed else 0
 
 
@@ -4316,6 +4524,13 @@ def stream_gemini_turn(
 ) -> dict[str, Any]:
     """统一、无 stdout 副作用、支持取消与并发的 BG3 流式核心引擎（供 TUI 与 Vertex AI 网关共用）。"""
     turn_t0 = time.monotonic()
+    speed_tracker = StreamSpeedTracker(turn_t0)
+
+    def _tracked_on_frame(snap: dict[str, Any], raw_ev: dict[str, Any]) -> None:
+        speed_tracker.observe_snapshot(snap)
+        if on_frame is not None:
+            on_frame(snap, raw_ev)
+
     local_state = dict(state)
     defaults = get_effective_defaults(local_state)
     channel = (transport or defaults["mode"] or "http").strip().lower()
@@ -4381,7 +4596,7 @@ def stream_gemini_turn(
             headers=_build_headers(xsrf),
             body=body,
             timeout=timeout,
-            on_frame=on_frame,
+            on_frame=_tracked_on_frame,
             cancel_event=cancel_event,
         )
 
@@ -4390,12 +4605,13 @@ def stream_gemini_turn(
             if new_xsrf:
                 if on_event is not None:
                     on_event("xsrf_refreshed", new_xsrf)
+                speed_tracker = StreamSpeedTracker(time.monotonic())
                 http_status, body_text, items, timed_out, stderr_text, cancelled = _stream_http_raw_callback(
                     url=gql_sub_url,
                     headers=_build_headers(new_xsrf),
                     body=body,
                     timeout=timeout,
-                    on_frame=on_frame,
+                    on_frame=_tracked_on_frame,
                     cancel_event=cancel_event,
                 )
 
@@ -4416,10 +4632,13 @@ def stream_gemini_turn(
                     persist_conversation=persist_conversation,
                     wait_for_completion_seconds=poll_budget,
                     cancel_event=cancel_event,
-                    on_frame=on_frame,
+                    on_frame=_tracked_on_frame,
                 )
             except Exception:  # noqa: BLE001
                 pass
+        if summary:
+            speed_tracker.finalize_with_text(str(summary.get("text") or ""))
+            summary["telemetry"] = speed_tracker.snapshot(finished=True)
         if persist_conversation and "last_conversation" in local_state:
             state["last_conversation"] = local_state["last_conversation"]
         if local_state.get("graphql_xsrf"):
@@ -4479,6 +4698,7 @@ def stream_gemini_turn(
             "ok": not failed,
             "http_status": http_status,
             "summary": summary,
+            "telemetry": summary.get("telemetry") if isinstance(summary, dict) and summary.get("telemetry") else speed_tracker.snapshot(finished=True),
             "meta": meta,
             "elapsed": elapsed,
             "timed_out": timed_out,
@@ -4617,8 +4837,10 @@ def stream_gemini_turn(
                             continue
                         if isinstance(parsed_ev, dict):
                             collected_items.append(parsed_ev)
+                            snap_ev = extract_frame_snapshot(parsed_ev)
+                            speed_tracker.observe_snapshot(snap_ev)
                             if on_frame is not None:
-                                on_frame(extract_frame_snapshot(parsed_ev), parsed_ev)
+                                on_frame(snap_ev, parsed_ev)
                                 if cancel_event is not None and cancel_event.is_set():
                                     cancelled = True
                                     return
@@ -4828,6 +5050,9 @@ def stream_gemini_turn(
             )
         except Exception:  # noqa: BLE001
             pass
+    if summary:
+        speed_tracker.finalize_with_text(str(summary.get("text") or ""))
+        summary["telemetry"] = speed_tracker.snapshot(finished=True)
     if persist_conversation and "last_conversation" in local_state:
         state["last_conversation"] = local_state["last_conversation"]
     elapsed = max(0.0, time.monotonic() - turn_t0)
@@ -4836,6 +5061,7 @@ def stream_gemini_turn(
         "ok": not failed,
         "http_status": "200" if collected_items else "",
         "summary": summary,
+        "telemetry": summary.get("telemetry") if isinstance(summary, dict) and summary.get("telemetry") else speed_tracker.snapshot(finished=True),
         "meta": meta,
         "elapsed": elapsed,
         "timed_out": timed_out,
@@ -5574,7 +5800,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             parent_request_id=parent_req_arg,
             parent_response_id=parent_resp_arg,
             dm=bool(getattr(args, "dm", False)),
-            timeout=int(getattr(args, "timeout", 90) or 90),
+            timeout=int(getattr(args, "timeout", DEFAULT_STREAM_TIMEOUT) or DEFAULT_STREAM_TIMEOUT),
             allow_unauth=bool(getattr(args, "allow_unauth", False)),
             persist_conversation=True,
             on_frame=_ndjson_frame if output_fmt == "ndjson" else None,
@@ -5588,6 +5814,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             "http_status": res.get("http_status") or "",
             "channel": res.get("channel") or transport,
             "elapsed": round(float(res.get("elapsed") or 0.0), 3),
+            "telemetry": res.get("telemetry") or summary.get("telemetry") or {},
             "model": summary.get("modelAttributionName") or (res.get("meta") or {}).get("model_display") or "",
             "conversation_id": summary.get("conversationId") or "",
             "request_id": summary.get("requestId") or "",

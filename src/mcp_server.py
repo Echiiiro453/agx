@@ -400,6 +400,7 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
             cur["worker_pid"] = 0
             cur["model_actual"] = str(summary.get("modelAttributionName") or (result.get("meta") or {}).get("model_display") or "")
             cur["elapsed"] = round(float(result.get("elapsed") or 0.0), 2)
+            cur["telemetry"] = result.get("telemetry") or summary.get("telemetry") or {}
             cur["text"] = raw_ans
             cur["display_text"] = disp_ans
             cur["thoughts"] = list(summary.get("thoughts") or live_thoughts)
@@ -479,6 +480,7 @@ def _public_task_view(task: dict[str, Any], *, max_text_chars: int = 16000) -> d
         "parent_response_id": task.get("parent_response_id") or "",
         "model": task.get("model_actual") or (task.get("pending_request") or {}).get("model") or "",
         "elapsed": task.get("elapsed", 0.0),
+        "telemetry": task.get("telemetry") or {},
         "round_count": len(task.get("rounds") or []),
         "updated_at": task.get("updated_at") or "",
     }

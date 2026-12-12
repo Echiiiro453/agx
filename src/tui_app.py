@@ -1155,6 +1155,7 @@ class GeminiTuiApp:
         self.spinner_idx: int = 0
         self.active_cancel: threading.Event | None = None
         self.active_turn: dict[str, Any] | None = None
+        self.last_telemetry: dict[str, Any] | None = None
         self.footer_flash: str = self._startup_notice
         self.footer_flash_until: float = time.monotonic() + 5.0 if self._startup_notice else 0.0
         self._last_ctrl_c_ts: float = 0.0
@@ -1313,6 +1314,33 @@ class GeminiTuiApp:
         gw = self._gw_status_info()
         port_s = gw["urls"]["port"]
 
+        speed_chip = ""
+        speed_style = "class:topbar.dim"
+        if self.is_streaming and isinstance(self.active_turn, dict):
+            tr = self.active_turn.get("speed_tracker")
+            if tr is not None:
+                live_snap = tr.snapshot(finished=False)
+                live_rate = float(live_snap.get("live_tokens_per_sec") or 0.0)
+                out_tok = int(live_snap.get("output_tokens_est") or 0)
+                if live_rate > 0:
+                    speed_chip = f"⚡ {live_rate:.1f} t/s · {ga.format_token_count_short(out_tok)} tok"
+                    speed_style = "class:topbar.ok"
+                elif out_tok > 0:
+                    speed_chip = f"⚡ {ga.format_token_count_short(out_tok)} tok"
+                    speed_style = "class:topbar.ok"
+                else:
+                    th_s = max(0.0, time.monotonic() - float(self.active_turn.get("started_at") or time.monotonic()))
+                    speed_chip = f"∴ 思考 {th_s:.1f}s"
+                    speed_style = "class:topbar.warn"
+        elif isinstance(self.last_telemetry, dict):
+            last_dec = float(self.last_telemetry.get("decode_tokens_per_sec") or 0.0)
+            last_e2e = float(self.last_telemetry.get("e2e_tokens_per_sec") or 0.0)
+            show_rate = last_dec if last_dec > 0 else last_e2e
+            if show_rate > 0:
+                lbl = "解码" if last_dec > 0 else "速率"
+                speed_chip = f"⚡ {lbl} {show_rate:.1f} t/s"
+                speed_style = "class:topbar.model"
+
         if cols >= 112:
             if gw["running"]:
                 gw_pill = ("class:topbar.ok", f" ● Vertex GW :{port_s} ({gw['total_requests']}) ")
@@ -1333,6 +1361,8 @@ class GeminiTuiApp:
                 ("class:topbar.dim", " │ "),
                 ("class:topbar.dim", sess_tag),
             ]
+            if speed_chip:
+                left.extend([("class:topbar.dim", " │ "), (speed_style, speed_chip)])
         elif cols >= 72:
             short_model = re.sub(r"\s*\([^)]*\)\s*$", "", model_disp).strip() or model_disp
             short_think = {"expanded": "exp", "compact": "cmp", "off": "off"}.get(self.thinking_mode, self.thinking_mode)
@@ -1353,6 +1383,8 @@ class GeminiTuiApp:
                 ("class:topbar.dim", " · "),
                 ("class:topbar.dim", sess_tag),
             ]
+            if speed_chip:
+                left.extend([("class:topbar.dim", " │ "), (speed_style, speed_chip)])
         else:
             short_model = re.sub(r"\s*\([^)]*\)\s*$", "", model_disp).strip() or model_disp
             if gw["running"] or gw["external_running"]:
@@ -1610,13 +1642,33 @@ class GeminiTuiApp:
             return lead
         if self.is_streaming:
             glyph = SPINNER_FRAMES[self.spinner_idx % len(SPINNER_FRAMES)]
-            t_start = float((self.active_turn or {}).get("started_at") or time.monotonic())
-            elapsed_s = int(max(0.0, time.monotonic() - t_start))
-            msg = (
-                f"{glyph} 生成中 ({elapsed_s}s)... 按 Esc 或 Ctrl+C 中断 (活跃思考自动续期 · 空闲上限 {self.timeout}s)"
-                if cols >= 84
-                else f"{glyph} 生成中 ({elapsed_s}s)... Esc/Ctrl+C 中断"
-            )
+            act = self.active_turn or {}
+            t_start = float(act.get("started_at") or time.monotonic())
+            elapsed_s = max(0.0, time.monotonic() - t_start)
+            tr = act.get("speed_tracker")
+            live_info = ""
+            if tr is not None:
+                ls = tr.snapshot(finished=False)
+                l_tps = float(ls.get("live_tokens_per_sec") or 0.0)
+                p_tps = float(ls.get("peak_tokens_per_sec") or 0.0)
+                o_tok = int(ls.get("output_tokens_est") or 0)
+                if l_tps > 0:
+                    pk_s = f" · 峰值 {p_tps:.0f}" if p_tps > l_tps * 1.08 else ""
+                    live_info = f"解码 {l_tps:.1f} t/s{pk_s} · 已出 {ga.format_token_count_short(o_tok)} tok ({int(elapsed_s)}s)"
+                elif o_tok > 0:
+                    live_info = f"已出 {ga.format_token_count_short(o_tok)} tok ({int(elapsed_s)}s)"
+            if live_info:
+                msg = (
+                    f"{glyph} {live_info} · 按 Esc 或 Ctrl+C 中断"
+                    if cols >= 80
+                    else f"{glyph} {live_info} · Esc 中断"
+                )
+            else:
+                msg = (
+                    f"{glyph} 思考中 ({int(elapsed_s)}s)... 按 Esc 或 Ctrl+C 中断 (活跃思考自动续期 · 空闲上限 {self.timeout}s)"
+                    if cols >= 84
+                    else f"{glyph} 思考中 ({int(elapsed_s)}s)... Esc/Ctrl+C 中断"
+                )
             lead: StyleAndTextTuples = [
                 ("class:composer.border.busy", "╭─ "),
                 ("class:composer.title.busy", msg),
@@ -1968,7 +2020,10 @@ class GeminiTuiApp:
         if state_flag != "streaming":
             elapsed = float(turn.get("elapsed") or 0.0)
             cid = str(turn.get("conversation_id") or "")
-            foot_parts = [model_lbl, effort_lbl, f"{elapsed:.1f}s"]
+            tel_badges = ga.format_telemetry_badges(turn.get("telemetry"))
+            foot_parts = [model_lbl, effort_lbl, *tel_badges]
+            if elapsed > 0.0 or not model_lbl.startswith("历史记录"):
+                foot_parts.append(f"{elapsed:.1f}s")
             if cid:
                 foot_parts.append(cid)
             if state_flag == "done":
@@ -2428,6 +2483,7 @@ class GeminiTuiApp:
             return
 
         self.entries.append({"kind": "user", "text": display_prompt, "time": time.strftime("%H:%M:%S")})
+        t_now = time.monotonic()
         turn: dict[str, Any] = {
             "kind": "turn",
             "prompt": prompt_text,
@@ -2441,7 +2497,9 @@ class GeminiTuiApp:
             "text": "",
             "errors": [],
             "conversation_id": "",
-            "started_at": time.monotonic(),
+            "started_at": t_now,
+            "speed_tracker": ga.StreamSpeedTracker(t_now),
+            "telemetry": None,
             "thought_started_at": None,
             "thought_elapsed": None,
             "elapsed": 0.0,
@@ -2504,6 +2562,9 @@ class GeminiTuiApp:
         def _apply_frame(snap: dict[str, Any]) -> None:
             if turn_finished:
                 return
+            tr = turn.get("speed_tracker")
+            if tr is not None:
+                tr.observe_snapshot(snap)
             changed = False
             if snap.get("modelAttributionName"):
                 turn["actual_model"] = str(snap["modelAttributionName"])
@@ -2596,6 +2657,15 @@ class GeminiTuiApp:
         if turn["thought_started_at"] is not None and turn["thought_elapsed"] is None:
             turn["thought_elapsed"] = max(0.0, time.monotonic() - float(turn["thought_started_at"]))
         turn["elapsed"] = float(result.get("elapsed") or 0.0)
+        tr_done = turn.get("speed_tracker")
+        if tr_done is not None and turn.get("text"):
+            tr_done.finalize_with_text(str(turn["text"]))
+        tel_final = result.get("telemetry") or summary.get("telemetry") or (
+            tr_done.snapshot(finished=True) if tr_done is not None else None
+        )
+        turn["telemetry"] = tel_final
+        if isinstance(tel_final, dict) and int(tel_final.get("output_tokens_est") or 0) > 0:
+            self.last_telemetry = tel_final
 
         err_msgs: list[str] = []
         for err in summary.get("errors") or []:

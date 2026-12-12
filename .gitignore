@@ -1,6 +1,7 @@
 # Credentials & runtime session state (NEVER commit)
 cookie.txt
 cookie.txt.*
+!cookie.txt.example
 *.cookie
 session_state.json
 session_state.json.*

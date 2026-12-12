@@ -1462,7 +1462,8 @@ class GeminiTuiApp:
             start = self.picker.scroll_offset
             end = min(len(opts), start + max_rows)
             filt_tag = f" · 搜索: {self.picker.filter_text}" if self.picker.filter_text else ""
-            header_title = f"选择 Gemini 网页历史会话 ({len(opts)}/{total_all} 条{filt_tag})"
+            matched_count = sum(1 for o in opts if not o.get("is_load_more"))
+            header_title = f"选择 Gemini 网页历史会话 ({matched_count}/{total_all} 条{filt_tag})"
             if not opts:
                 body_rows.append([("class:warn", "未匹配到历史会话（按 Esc 清空过滤词，或改换关键词）")])
             else:

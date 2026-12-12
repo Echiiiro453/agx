@@ -221,7 +221,19 @@ def _browser_user_data_dir(browser: str) -> Path:
         raw_dir = LINUX_BROWSERS[b_key][0]
     else:
         raise RuntimeError("当前操作系统不支持浏览器数据库扫描。")
-    return Path(raw_dir).expanduser()
+    expanded = Path(raw_dir).expanduser()
+    if expanded.is_dir() or not raw_dir.startswith("~/"):
+        return expanded
+    try:
+        import pwd
+
+        real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        alt = real_home / raw_dir[2:]
+        if alt.is_dir():
+            return alt
+    except Exception:  # noqa: BLE001
+        pass
+    return expanded
 
 
 def discover_browser_profiles(browser: str = "chrome") -> list[dict[str, Any]]:

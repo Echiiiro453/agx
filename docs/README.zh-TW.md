@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="../assets/gemini.svg" width="52" height="52" alt="gagent logo" />
+  <img src="../assets/logo.svg" width="84" height="84" alt="gagent logo" />
   <br/>
-  <strong>gagent (<code>gemini-agent</code>)</strong>
-  <p>Gemini 網頁版 Agent 的單檔終端機 TUI、Vertex AI 相容閘道與 Tailscale 公網加固 MCP Server</p>
+  <strong>gagent</strong> · <strong>讓你的 Antigravity 與 Gemini 高階額度翻倍 (2× Quota)</strong>
+  <p>將帳號獨立的 Gemini 網頁版算力池（<code>4 Carbon · Deep Think</code>）零依賴橋接為 Antigravity 子代理 MCP、Tailscale 公網加固 MCP、Vertex AI 閘道與全螢幕終端機 TUI。</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md">简体中文</a> ·
@@ -18,53 +18,64 @@
 ---
 
 > [!TIP]
-> **AI 一鍵全自動設定（強烈推薦）** — 點擊下方程式碼區塊右上角複製整段提示詞，貼給 **Claude Code、Cursor、Codex 或任何本機 AI 助手**，一次放行即可自動完成安裝、登入同步與 Tailscale 公網加固 MCP 部署：
+> **AI 一鍵全自動設定** — 複製下方提示詞貼給 **Antigravity、Claude Code、Cursor 或 Codex**，一次確認即可自動完成安裝、登入、掛載 MCP 與 Tailscale 公網接入：
 
 ```text
-請幫我在本機一鍵設定並驗證 gagent（含瀏覽器登入同步與 Tailscale Funnel 公網加固 MCP 閘道），按以下確定性步驟執行，除需我在瀏覽器複製一次 Cookie 或點擊一次 Tailscale 授權連結外全程自動完成：
+請幫我在本機一鍵設定 gagent 以實現 Antigravity / Gemini 額度翻倍（除需我在瀏覽器複製一次 cURL 或點擊一次 Tailscale 授權連結外全程自動完成）：
 
-1. 安裝單檔指令：在 gagent 儲存庫根目錄執行 `./install.sh`，確認 `~/.local/bin` 已在 PATH 中，執行 `gagent --help` 驗證可用。
-2. 登入態同步（0600）：若 `gagent status` 顯示未登入，先提示我"開啟已登入的 https://gemini.google.com/agent -> F12 Network 面板 -> 右鍵任一請求選擇 Copy as cURL"，同時在終端機執行 `gagent login` 自動擷取剪貼簿完成同步；隨後執行 `gagent use -m carbon -e max --feature-mode remy` 鎖定最高配置。
-3. 啟動本機加固遠端 MCP 閘道：執行 `gagent mcp-http start --daemon --idle-timeout 60`（預設綁定 127.0.0.1:18088，與本機 8080 連接埠的 Caddy/前端零衝突）。
-4. 設定 Tailscale Funnel 公網 HTTPS 443 加密路徑：
-   - 檢查 `tailscale status` 確保本機已登入 Tailscale。
-   - 執行 `gagent mcp-http funnel on`（底層透過 `--https=443 --set-path /<192-bit隱藏路徑>` 將該路徑無緩衝分流至 `127.0.0.1:18088`，根路徑 `/` 仍可留給 8080 服務互不干擾）。
-   - 若輸出 Tailscale 控制台啟用 HTTPS / Funnel 的授權 URL，請將該 URL 展示給我點擊開啟，開啟後重跑一次 `gagent mcp-http funnel on` 並用 `gagent mcp-http funnel status` 確認生效。
-5. 簽發短期權杖並自檢：執行 `gagent mcp-http token --ttl 30m --json`，對本機端點執行一次 `tools/list` JSON-RPC 連通性自檢；通過後清晰輸出：① 公網 Streamable HTTP MCP 位址、② 30 分鐘自動失效的 Bearer Token 與遠端 curl 驗證指令、③ 聯調結束一鍵關閉公網暴露的指令 `tailscale funnel off`。
+1. 在 gagent 儲存庫根目錄執行 `./install.sh`，並驗證 `gagent --help` 可用。
+2. 若 `gagent status` 未登入，執行 `gagent login` 監聽剪貼簿，提示我開啟已登入的 `https://gemini.google.com/agent` -> F12 Network -> 右鍵任一請求選擇 "Copy as cURL"；同步後執行 `gagent use -m carbon -e max --feature-mode remy`。
+3. 將 `"gagent": {"command": "gagent", "args": ["mcp-serve"]}` 安全合併寫入 `~/.gemini/config/mcp_config.json`（保留原有的其他 MCP 設定）。
+4. 如需同時開啟 Tailscale 公網 HTTPS MCP：執行 `gagent mcp-http start --daemon --idle-timeout 60` 與 `gagent mcp-http funnel on`，再用 `gagent mcp-http token --ttl 30m` 輸出公網位址、30 分鐘限時權杖與關閉指令 `tailscale funnel off`。
 ```
 
 ---
 
-<img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **核心亮點**
+<img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **為什麼能讓額度翻倍？**
 
-- **單檔雙形態交付** — 提供確定性去識別化打包的單檔執行檔 `bin/gagent` 與純 ASCII 自包含腳本 `bin/gagent.sh`；核心僅依賴 Python 3 標準函式庫與 `curl`，預設鎖定 **`4 Carbon` + `effort=max`（Deep Think）+ `remy` 任務模式**。
-- **全螢幕 TUI 與自由複製** — 即時展開 `∴ Thinking` 思考樹、`pygments` 語法醒目提示與細框表格；預設關閉滑鼠擷取可直接拖曳選取複製，支援 `/copy [code|編號]` 與 `0600` `/export`。
-- **免傳 ID 的網頁歷史選擇器與互動卡片** — `gagent resume` 直接搜尋/滾選全部網頁對話，支援 `c_xxx`、網頁 URL 與 `share.gemini.google` 分享短網址；完整相容 `151` 多題問卷、`154` 操作確認卡（強制人工確認）與推薦追問。
-- <img src="../assets/vertex.svg" width="14" height="14" align="absmiddle" /> **Vertex AI 相容閘道** — 本機 `127.0.0.1:18080` 暴露標準 Vertex AI / Gemini HTTP & SSE 端點，官方 `google-genai` / `@google/genai` SDK 零改程式碼直連。
-- <img src="../assets/mcp.svg" width="14" height="14" align="absmiddle" /> <img src="../assets/tailscale.svg" width="14" height="14" align="absmiddle" /> **本機 Stdio + Tailscale 公網加固 MCP** — 同時支援本機 `mcp-serve` 與遠端 `mcp-http`（相容 Tailscale Funnel HTTPS 443 `h2` 與 Caddy 無緩衝串流），內建 8 層零信任公網防線。
+同一個 Google 帳號擁有**兩套完全獨立的配額池**：IDE/CLI 配額（Antigravity / API）與 **Gemini 網頁版雲端沙盒（`gemini.google.com/agent`）**。`gagent` 把網頁版 `4 Carbon (effort=max)` 封裝為標準 MCP 工具，讓 Antigravity 透過輕量 `flash` 子代理將重度架構推演與程式碼稽核卸載至網頁端並行執行，主會話高階額度消耗直降一半以上。
 
-<img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **手動 4 步極速設定**
+<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **在 Antigravity 掛載 MCP 並建立 Subagent（2 步到位）**
 
-```bash
-./install.sh && gagent login
-gagent use -m carbon -e max --feature-mode remy
-gagent mcp-http start --daemon --idle-timeout 60
-gagent mcp-http funnel on && gagent mcp-http token --ttl 30m
-# 聯調結束隨時關閉公網暴露：tailscale funnel off
+1. **註冊全域 MCP**（`~/.gemini/config/mcp_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "gagent": { "command": "gagent", "args": ["mcp-serve"] }
+  }
+}
 ```
 
-<img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **日常對話與 TUI 速查**
+2. **委派 Subagent 卸載算力**（貼給 Antigravity 或寫入 `.agents/rules/gagent-offload.md`）：
+
+```markdown
+遇到深度架構推演、獨立程式碼審查或長耗時調研時：
+1. 呼叫 `define_subagent(Name="carbon-web", EnableMCPTools=True, ...)` 定義具備 MCP 權限的子代理；
+2. 呼叫 `invoke_subagent(TypeName="carbon-web", Model="flash", ...)`，用 `gagent_task_start` 非同步派發給網頁版 4 Carbon 並以 `gagent_task_status` 輪詢（若回傳 `needs_approval`，先請使用者確認再呼叫 `gagent_task_reply(user_confirmed=True)`）。
+```
+
+<img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Tailscale Funnel 公網加固 HTTPS MCP（4 行指令）**
 
 ```bash
-gagent                                              # 啟動全螢幕互動 TUI
-gagent resume [關鍵字]                               # 彈出網頁歷史會話選擇器 (簡寫: gagent -r)
-gagent -r https://share.gemini.google/ExAmPlEShArE  # 接續指定分享短網址 / URL / c_xxx
-gagent chat "審閱 @src/mcp_http.py"                  # 單輪對話 (@file 內嵌本機文字)
-gagent chat "輸出結構化結果" --output-format json    # 純淨 JSON / ndjson 輸出
+./install.sh && gagent login && gagent use -m carbon -e max --feature-mode remy
+gagent mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (與 :8080 Caddy 零衝突)
+gagent mcp-http funnel on                          # 僅將 /<192位隱藏路徑> 掛載至 HTTPS 443 h2
+gagent mcp-http token --ttl 30m                    # 簽發 30 分鐘自動失效權杖 (關閉: tailscale funnel off)
+```
+
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **終端機 TUI、CLI 與安全防線**
+
+```bash
+gagent                                              # 啟動全螢幕 TUI (預設關閉滑鼠擷取可直接拖選複製)
+gagent resume [關鍵字]                               # 免傳 ID 搜尋接續全部網頁對話 (簡寫: gagent -r)
+gagent chat "審閱 @src/mcp_http.py"                  # 單輪 CLI (@file 內嵌文字; --output-format json)
 gagent gateway start --daemon                       # 啟動本機 127.0.0.1:18080 Vertex AI 相容閘道
 ```
 
-<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **本機 Stdio MCP 與 8 層安全邊界**
-
-- **本機 Stdio 設定**：`{"mcpServers": {"gagent": {"command": "gagent", "args": ["mcp-serve"]}}}`（提供 7 個標準工具）。
-- **8 層零信任防護**：192-bit 隱藏路徑（未命中靜默回傳空體 `404` 並抹除 `Server` 標頭）、HMAC-SHA256 限時/限權/限 CIDR 權杖與 `revoke <jti>` 即時撤銷、嚴禁永久主金鑰寫入 URL、內建 Fail2Ban（5 次失敗封鎖 IP 15 分鐘）、嚴格 Host 與瀏覽器 Origin 跨站攔截、會話與權杖指紋強綁定、零本機任意 Shell 通道及 `154` 卡片強制人工確認、閒置自動熔斷關停與 `~/.config/gagent/`（`0700`/`0600`）去敏稽核日誌。
+| 防護層 | 安全保證 |
+|---|---|
+| **192-bit 隱藏路徑** | 未命中前綴靜默回傳空體 `404` 並抹除 `Server` 標頭，CT 日誌掃描器零指紋可辨 |
+| **HMAC 限時/限權權杖** | `gmt1` 短期權杖自動過期，支援 `readonly`/`CIDR` 綁定與 `revoke <jti>` 秒級撤銷，嚴禁永久主金鑰上 URL |
+| **Fail2Ban 與 Origin 隔離** | 5 次失敗封鎖 IP 15 分鐘；預設 `403` 攔截全部跨域 `Origin` 防止 CSRF 與 DNS Rebinding |
+| **零本機 Shell 與 `0600`** | 無本機任意 Shell 執行工具、MCP 不展開 `@file`、`154` 強制人工確認、60 分鐘閒置自動關停、憑證 `0600` 存於 `~/.config/gagent/` |

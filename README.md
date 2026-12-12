@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="assets/gemini.svg" width="52" height="52" alt="gagent logo" />
+  <img src="assets/logo.svg" width="84" height="84" alt="gagent logo" />
   <br/>
-  <strong>gagent (<code>gemini-agent</code>)</strong>
-  <p>Single-file Terminal TUI, Vertex AI Compatible Gateway &amp; Hardened Public MCP Server for Gemini Web Agent</p>
+  <strong>gagent</strong> · <strong>2× Your Antigravity &amp; Gemini Quota</strong>
+  <p>Bridge your independent Gemini Web Agent pool (<code>4 Carbon · Deep Think</code>) into Antigravity Subagents, Tailscale HTTPS MCP, Vertex AI SDK &amp; Terminal TUI.</p>
   <p>
     <a href="README.md"><strong>English</strong></a> ·
     <a href="docs/README.zh-CN.md">简体中文</a> ·
@@ -18,77 +18,76 @@
 ---
 
 > [!TIP]
-> **One-Prompt Zero-Friction Setup (Recommended)** — Copy the prompt below into **Claude Code, Cursor, Codex, or any local AI agent** to install, authenticate, and expose your hardened Tailscale HTTPS MCP endpoint in one pass:
+> **1-Click AI Setup** — Copy and paste this prompt into **Antigravity, Claude Code, Cursor, or Codex** to install, login, mount the MCP server, and set up Tailscale HTTPS automatically:
 
 ```text
-Set up and verify gagent (including browser cookie sync and the hardened Tailscale Funnel HTTPS MCP gateway) on my machine automatically. Only pause if you need me to copy a browser request once or click a Tailscale authorization link:
+Install and configure gagent on my machine so I can 2x my Antigravity / Gemini quota. Pause only when I need to copy a browser cURL once or click a Tailscale link:
 
-1. Install standalone binary: Inside the gagent repository directory, run `./install.sh`, verify `~/.local/bin` is on PATH, and check `gagent --help`.
-2. Sync browser session (0600): Check `gagent status`. If not logged in, run `gagent login` (clipboard listener) and ask me to open an authenticated `https://gemini.google.com/agent` tab -> DevTools Network -> right-click any request -> "Copy as cURL". Once synced, lock top defaults via `gagent use -m carbon -e max --feature-mode remy`.
-3. Start hardened local MCP HTTP gateway: Run `gagent mcp-http start --daemon --idle-timeout 60` (binds to `127.0.0.1:18088` so it never conflicts with existing services like Caddy on `:8080`).
-4. Mount Tailscale Funnel HTTPS 443 stealth route:
-   - Check `tailscale status`. Run `gagent mcp-http funnel on` to route only `/<192-bit-secret-path>` over HTTPS 443 (`h2` unbuffered streaming) to `127.0.0.1:18088` while leaving `/` untouched.
-   - If Tailscale prints an admin console authorization URL (to enable HTTPS / Funnel ACL), show me the URL to click, then re-run `gagent mcp-http funnel on` and verify with `gagent mcp-http funnel status`.
-5. Issue ephemeral token & self-test: Run `gagent mcp-http token --ttl 30m --json`, verify local JSON-RPC `tools/list` connectivity, and print: (1) Public Streamable HTTP MCP URL, (2) 30-minute self-expiring Bearer Token + remote curl test command, and (3) One-line teardown command `tailscale funnel off`.
+1. Run `./install.sh` in the gagent repo and verify `gagent --help`.
+2. If `gagent status` is unauthenticated, run `gagent login` and ask me to copy any request ("Copy as cURL") from `https://gemini.google.com/agent` DevTools Network. Then lock `gagent use -m carbon -e max --feature-mode remy`.
+3. Register `"gagent": {"command": "gagent", "args": ["mcp-serve"]}` into `~/.gemini/config/mcp_config.json` (merge safely without overwriting my existing MCP servers).
+4. If I also need remote HTTPS MCP access via Tailscale: run `gagent mcp-http start --daemon --idle-timeout 60`, run `gagent mcp-http funnel on` (show me any Tailscale auth URL if prompted), mint a test token with `gagent mcp-http token --ttl 30m`, and print the URL + `tailscale funnel off` teardown command.
 ```
 
 ---
 
-<img src="assets/gemini.svg" width="16" height="16" align="absmiddle" /> **Why `gagent`?**
+<img src="assets/gemini.svg" width="16" height="16" align="absmiddle" /> **How It Doubles (2×) Your Quota**
 
-- **True Single-File Distribution** — Ships as a deterministic executable binary (`bin/gagent`) and a pure-ASCII self-contained Bash script (`bin/gagent.sh`). Core transport uses only Python 3 stdlib + system `curl`, locked to **`4 Carbon` + `effort=max` (Deep Think) + `remy` task mode** by default.
-- **Full-Screen TUI & Native Copy** — Live `∴ Thinking` tree, `pygments` syntax highlighting, Unicode tables, and mouse-capture disabled by default for instant terminal drag-to-copy (plus `/copy [code|N]` and `0600` `/export`).
-- **Zero-ID Web Session Picker & Interactive Cards** — Run `gagent resume` to search and resume all web chats interactively, or pass `c_xxx`, web URLs, or `share.gemini.google` short links. Natively renders `151` multi-question forms, `154` sandbox approval cards (strict human confirmation), and follow-up chips.
-- <img src="assets/vertex.svg" width="14" height="14" align="absmiddle" /> **Vertex AI Compatible Gateway** — Exposes `127.0.0.1:18080` for official Python `google-genai` & Node.js `@google/genai` SDK streaming without code changes.
-- <img src="assets/mcp.svg" width="14" height="14" align="absmiddle" /> <img src="assets/tailscale.svg" width="14" height="14" align="absmiddle" /> **Dual-Mode Hardened MCP Server** — Local `stdio` (`gagent mcp-serve`) + 8-layer hardened remote `Streamable HTTP` & `SSE` gateway (`gagent mcp-http`) tailored for Tailscale Funnel HTTPS 443 (`h2`) and Caddy (`flush_interval -1`).
+Your Google account has **two separate quota pools**: your IDE/CLI quota (Antigravity / API) and your **Gemini Web Agent sandbox (`gemini.google.com/agent`)**. `gagent` turns the Web Agent pool into a local & remote MCP server (`4 Carbon`, `effort=max`) so Antigravity can offload heavy architecture, deep research, and code audits to lightweight subagents without burning your primary quota.
 
-```mermaid
-flowchart LR
-    Cloud["Remote Agent / Cloud Sandbox"] -- "HTTPS 443 (h2 / SSE)" --> Funnel["Tailscale Funnel (*.ts.net)"]
-    Funnel -- "/mcp_<192bit_secret>" --> Guard["gagent mcp-http (127.0.0.1:18088)\nHMAC TTL Token · Fail2Ban · Origin Guard"]
-    Guard -- "Detached Worker (0600)" --> BG3["Gemini 4 Carbon (effort=max)"]
+<img src="assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Use in Antigravity (MCP + Subagent in 2 Steps)**
+
+1. **Mount MCP** in `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "gagent": { "command": "gagent", "args": ["mcp-serve"] }
+  }
+}
 ```
 
-<img src="assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **4-Step Manual Quickstart**
+2. **Delegate via Subagent** — Paste into Antigravity chat (or save to `.agents/rules/gagent-offload.md`):
+
+```markdown
+For deep architecture analysis, second-opinion code reviews, or long research tasks:
+1. Define a subagent with `define_subagent(Name="carbon-web", EnableMCPTools=True, ...)`.
+2. Invoke it with `invoke_subagent(TypeName="carbon-web", Model="flash", ...)` to dispatch the task asynchronously via `gagent_task_start` and poll `gagent_task_status` (if status is `needs_approval`, ask the user before calling `gagent_task_reply(user_confirmed=True)`).
+```
+
+<img src="assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Public HTTPS MCP via Tailscale Funnel (4 Commands)**
 
 ```bash
-# 1. Install single-file binary & sync browser session (Copy as cURL from gemini.google.com/agent)
-./install.sh && gagent login
-gagent use -m carbon -e max --feature-mode remy
-
-# 2. Start background hardened HTTP MCP gateway (auto-stops after 60m idle)
-gagent mcp-http start --daemon --idle-timeout 60
-
-# 3. Expose stealth path via Tailscale Funnel HTTPS 443 (coexists with existing :8080 Caddy)
-gagent mcp-http funnel on          # Or generate Caddyfile block: gagent mcp-http caddy-snippet
-
-# 4. Mint a 30-minute self-expiring token for remote clients (add --scope readonly for read-only)
-gagent mcp-http token --ttl 30m
-
-# Close public exposure anytime (domain stays reserved permanently)
-tailscale funnel off
+./install.sh && gagent login && gagent use -m carbon -e max --feature-mode remy
+gagent mcp-http start --daemon --idle-timeout 60   # Local 127.0.0.1:18088 (no conflict with :8080 Caddy)
+gagent mcp-http funnel on                          # Mounts /<192-bit-secret> over HTTPS 443 h2
+gagent mcp-http token --ttl 30m                    # Issues 30m self-expiring Bearer token (off: tailscale funnel off)
 ```
 
-<img src="assets/gemini.svg" width="16" height="16" align="absmiddle" /> **Daily TUI, CLI & Vertex Gateway**
+> Remote Antigravity / Streamable HTTP config (enable `--allow-query-token` first):
+> `{"mcpServers": {"gagent-remote": {"url": "https://<device.tailnet.ts.net>/<secret>/mcp?token=<gmt1_ttl_token>"}}}`
+
+<img src="assets/vertex.svg" width="16" height="16" align="absmiddle" /> **Terminal TUI, CLI & Vertex AI SDK Gateway**
 
 ```bash
-gagent                                              # Launch full-screen interactive TUI
-gagent resume [keyword]                             # Interactive web chat picker (alias: gagent -r)
-gagent -r https://share.gemini.google/ExAmPlEShArE  # Resume from share link / URL / c_xxx
-gagent chat "Review @src/mcp_http.py"               # One-shot CLI (@file inlines local text safely)
-gagent chat "Output metrics" --output-format json   # Clean JSON / ndjson output for scripts
-gagent gateway start --daemon                       # Start local 127.0.0.1:18080 Vertex AI gateway
+gagent                                              # Full-screen TUI (drag-to-copy enabled, pygments code highlight)
+gagent resume [keyword]                             # Search & resume any web chat without IDs (alias: gagent -r)
+gagent -r https://share.gemini.google/ExAmPlEShArE  # Continue from share short link / URL / c_xxx
+gagent chat "Audit @src/mcp_http.py"                # One-shot CLI (@file inlines local text; --output-format json)
+gagent gateway start --daemon                       # Local 127.0.0.1:18080 Vertex AI gateway for google-genai SDK
 ```
 
-| TUI Shortcut / Command | Action |
+| TUI Key / Command | Function |
 |---|---|
-| `Shift+Tab` / `Ctrl+O` | Cycle thinking effort (`auto..max`) / Toggle thinking tree (`expanded/compact/off`) |
-| `Ctrl+P` / `/pick` | Open interactive card picker (`151` questionnaires, `154` approvals, follow-ups) |
-| `/resume` / `/export` | Search & attach web history / Export session to `0600` Markdown |
-| `/copy [code\|N]` / `/mouse` | Copy cleaned response or N-th code block / Toggle mouse wheel capture |
-| `Ctrl+G` / `/gw` | Manage built-in Vertex AI compatible gateway |
+| `Shift+Tab` / `Ctrl+O` | Cycle effort (`auto..max`) / Toggle `∴ Thinking` tree (`expanded/compact/off`) |
+| `Ctrl+P` / `/pick` / `/resume` | Answer `151` forms & `154` cards / Search & switch web conversations |
+| `/copy [code\|N]` / `/export` | Copy cleaned reply or N-th code block / Export `0600` Markdown |
 
-<img src="assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Local Stdio MCP & 8-Layer Public Security**
+**Zero-Trust Public Security**
 
-- **Local Stdio Config**: `{"mcpServers": {"gagent": {"command": "gagent", "args": ["mcp-serve"]}}}` (7 tools: `gagent_auth_status`, `gagent_conversations_list`, `gagent_conversation_read`, `gagent_task_start`, `gagent_task_status`, `gagent_task_reply`, `gagent_task_cancel`).
-- **8-Layer Zero-Trust Public Defense**: (1) **192-bit stealth path** returns zero-body `404` with scrubbed `Server` headers to defeat CT-log scanners; (2) **HMAC-SHA256 TTL/scoped/CIDR tokens** (`gmt1...`) with instant `revoke <jti>`; (3) **Master keys (`gmk_`) banned from URLs** at architecture level; (4) **Built-in Fail2Ban** (5 failures -> 15m IP ban); (5) **Strict Host & browser Origin block** (anti-CSRF / DNS rebinding); (6) **Session-to-token fingerprint binding** & `512 KB` payload cap; (7) **Zero arbitrary local shell channel**, no `@file` expansion in MCP, and mandatory `user_confirmed: true` gate on `154` action cards; (8) **Idle auto-shutdown** + `0600` redacted audit log in `~/.config/gagent/`.
+| Protection | Guarantee |
+|---|---|
+| **192-bit Stealth Path** | Unmatched paths return zero-body `404` with scrubbed `Server` headers (invisible to CT scanners) |
+| **HMAC Scoped TTL Tokens** | `gmt1` tokens auto-expire, bind to `readonly` or client `CIDR`, support `revoke <jti>`, and ban master keys in URLs |
+| **Fail2Ban & Origin Guard** | 5 failures ban IP for 15m; cross-origin browser `Origin` headers blocked (`403`) against CSRF / DNS rebinding |
+| **No Arbitrary Shell & `0600`** | Zero local shell execution tools, no `@file` expansion in MCP, human `user_confirmed: true` gate on `154` cards, 60m idle auto-stop, and `0600` storage in `~/.config/gagent/` |

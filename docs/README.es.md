@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="../assets/gemini.svg" width="52" height="52" alt="gagent logo" />
+  <img src="../assets/logo.svg" width="84" height="84" alt="gagent logo" />
   <br/>
-  <strong>gagent (<code>gemini-agent</code>)</strong>
-  <p>TUI de terminal en un solo archivo, pasarela compatible con Vertex AI y servidor MCP público blindado para Gemini Web Agent</p>
+  <strong>gagent</strong> · <strong>Duplica (2×) tu cuota de Antigravity y Gemini</strong>
+  <p>Conecta tu grupo independiente de Gemini Web Agent (<code>4 Carbon · Deep Think</code>) con Subagents de Antigravity, MCP HTTPS en Tailscale, Vertex AI SDK y TUI de terminal.</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md">简体中文</a> ·
@@ -18,51 +18,64 @@
 ---
 
 > [!TIP]
-> **Configuración automática con un solo Prompt (Recomendado)** — Copia el siguiente prompt en **Claude Code, Cursor, Codex o cualquier agente de IA local** para instalar, sincronizar la sesión y exponer tu endpoint MCP blindado por Tailscale HTTPS de una sola vez:
+> **Configuración IA en 1 clic** — Copia este prompt en **Antigravity, Claude Code, Cursor o Codex** para instalar, autenticar, registrar el servidor MCP y configurar Tailscale automáticamente:
 
 ```text
-Configura y verifica automáticamente gagent (incluyendo la sincronización de cookies del navegador y la pasarela MCP blindada con Tailscale Funnel HTTPS) en mi equipo. Detente únicamente si necesitas que copie una petición del navegador o que haga clic en un enlace de autorización de Tailscale:
+Instala y configura gagent en mi equipo para duplicar mi cuota de Antigravity / Gemini (pausa solo si debo copiar un cURL del navegador o hacer clic en un enlace de Tailscale):
 
-1. Instalar el binario único: En la raíz del repositorio gagent ejecuta `./install.sh`, verifica que `~/.local/bin` esté en el PATH y comprueba `gagent --help`.
-2. Sincronizar sesión (0600): Si `gagent status` indica que no hay sesión, ejecuta `gagent login` (escucha el portapapeles) y pídeme abrir `https://gemini.google.com/agent` -> DevTools Network -> clic derecho -> "Copy as cURL". Una vez sincronizado, fija la configuración máxima con `gagent use -m carbon -e max --feature-mode remy`.
-3. Iniciar la pasarela MCP HTTP local blindada: Ejecuta `gagent mcp-http start --daemon --idle-timeout 60` (escucha en `127.0.0.1:18088`, sin conflictos con Caddy u otros servicios en `:8080`).
-4. Montar ruta oculta en Tailscale Funnel HTTPS 443:
-   - Comprueba `tailscale status` y ejecuta `gagent mcp-http funnel on` para enrutar solo `/<ruta-secreta-192bit>` por HTTPS 443 (`h2` sin búfer) hacia `127.0.0.1:18088`.
-   - Si Tailscale muestra una URL de autorización para activar HTTPS / Funnel, muéstramela para hacer clic y vuelve a ejecutar `gagent mcp-http funnel on` y `gagent mcp-http funnel status`.
-5. Emitir token temporal y autodiagnóstico: Ejecuta `gagent mcp-http token --ttl 30m --json`, verifica `tools/list` por JSON-RPC local e imprime: (1) URL pública Streamable HTTP MCP, (2) Bearer Token temporal de 30 minutos y comando curl de prueba, y (3) Comando de cierre instantáneo `tailscale funnel off`.
+1. Ejecuta `./install.sh` en el repositorio gagent y comprueba `gagent --help`.
+2. Si `gagent status` no tiene sesión, lanza `gagent login` y pídeme hacer "Copy as cURL" en `https://gemini.google.com/agent` (DevTools Network). Luego fija `gagent use -m carbon -e max --feature-mode remy`.
+3. Añade `"gagent": {"command": "gagent", "args": ["mcp-serve"]}` en `~/.gemini/config/mcp_config.json` conservando mis servidores MCP existentes.
+4. Si también necesito acceso MCP HTTPS remoto por Tailscale: ejecuta `gagent mcp-http start --daemon --idle-timeout 60` y `gagent mcp-http funnel on`, genera un token con `gagent mcp-http token --ttl 30m` e imprime la URL junto con `tailscale funnel off`.
 ```
 
 ---
 
-<img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **Características principales**
+<img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **¿Cómo duplica (2×) tu cuota?**
 
-- **Distribución en un solo archivo** — Binario ejecutable determinista (`bin/gagent`) y script Bash autocontenido en ASCII puro (`bin/gagent.sh`). Solo requiere la librería estándar de Python 3 y `curl`, configurado por defecto en **`4 Carbon` + `effort=max` (Deep Think) + modo `remy`**.
-- **TUI a pantalla completa y copia nativa** — Árbol `∴ Thinking` en vivo, resaltado `pygments` y captura de ratón desactivada por defecto para seleccionar y copiar directamente (además de `/copy [code|N]` y `/export` con permisos `0600`).
-- **Selector de historial web y tarjetas interactivas** — `gagent resume` busca y retoma cualquier chat web sin buscar IDs; acepta `c_xxx`, URLs y enlaces `share.gemini.google`, compatible con cuestionarios `151`, tarjetas de confirmación `154` y sugerencias.
-- <img src="../assets/vertex.svg" width="14" height="14" align="absmiddle" /> **Pasarela compatible con Vertex AI** — Expone `127.0.0.1:18080` para los SDK oficiales `google-genai` (Python) y `@google/genai` (Node.js) sin cambiar código.
-- <img src="../assets/mcp.svg" width="14" height="14" align="absmiddle" /> <img src="../assets/tailscale.svg" width="14" height="14" align="absmiddle" /> **Servidor MCP dual blindado** — `stdio` local (`mcp-serve`) + pasarela remota `Streamable HTTP` y `SSE` (`mcp-http`) con 8 capas Zero-Trust para Tailscale Funnel HTTPS 443 (`h2`) y Caddy.
+Tu cuenta Google tiene **dos cuotas independientes**: la de IDE/CLI (Antigravity / API) y el **sandbox de Gemini Web Agent (`gemini.google.com/agent`)**. `gagent` expone `4 Carbon (effort=max)` como servidor MCP para que Antigravity delegue arquitectura pesada, auditorías e investigación a subagentes ligeros `flash` sin gastar tu cuota principal.
 
-<img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Inicio rápido manual (4 pasos)**
+<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Usar en Antigravity (MCP + Subagent en 2 pasos)**
 
-```bash
-./install.sh && gagent login
-gagent use -m carbon -e max --feature-mode remy
-gagent mcp-http start --daemon --idle-timeout 60
-gagent mcp-http funnel on && gagent mcp-http token --ttl 30m
-# Cerrar exposición pública en cualquier momento: tailscale funnel off
+1. **Montar MCP** en `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "gagent": { "command": "gagent", "args": ["mcp-serve"] }
+  }
+}
 ```
 
-<img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **Comandos diarios TUI y CLI**
+2. **Delegar mediante Subagent** (pegar en el chat o guardar en `.agents/rules/gagent-offload.md`):
 
-```bash
-gagent                                              # Abrir TUI a pantalla completa
-gagent resume [filtro]                              # Selector interactivo de chats web (alias: gagent -r)
-gagent -r https://share.gemini.google/ExAmPlEShArE  # Continuar enlace compartido / URL / c_xxx
-gagent chat "Revisa @src/mcp_http.py"               # Consulta directa (@file adjunta texto local)
-gagent chat "Métricas" --output-format json         # Salida JSON / ndjson limpia
-gagent gateway start --daemon                       # Iniciar pasarela Vertex AI en 127.0.0.1:18080
+```markdown
+Para análisis profundo de arquitectura, auditoría de código o investigación extensa:
+1. Define un subagente con `define_subagent(Name="carbon-web", EnableMCPTools=True, ...)`.
+2. Invócalo con `invoke_subagent(TypeName="carbon-web", Model="flash", ...)` usando `gagent_task_start` y `gagent_task_status` (si devuelve `needs_approval`, pide confirmación al usuario antes de `gagent_task_reply(user_confirmed=True)`).
 ```
 
-<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Seguridad pública de 8 capas**
+<img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **MCP HTTPS blindado con Tailscale Funnel (4 comandos)**
 
-Ruta oculta de 192 bits (`404` vacío ante escáneres CT), tokens HMAC-SHA256 con TTL/alcance/CIDR y revocación `revoke <jti>`, prohibición de clave maestra en URLs, Fail2Ban integrado (5 fallos -> bloqueo IP 15 min), validación estricta de `Host` y bloqueo de `Origin` cruzado, sesiones vinculadas a la huella del token, cero canales de shell arbitrario (`user_confirmed: true` obligatorio en tarjetas `154`) y apagado automático por inactividad con auditoría `0600` en `~/.config/gagent/`.
+```bash
+./install.sh && gagent login && gagent use -m carbon -e max --feature-mode remy
+gagent mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (sin conflicto con :8080 Caddy)
+gagent mcp-http funnel on                          # Expone solo /<secreto-192bit> por HTTPS 443 h2
+gagent mcp-http token --ttl 30m                    # Token temporal de 30m (cerrar: tailscale funnel off)
+```
+
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI, CLI y Defensa Zero-Trust**
+
+```bash
+gagent                                              # TUI a pantalla completa (arrastrar para copiar + pygments)
+gagent resume [filtro]                              # Buscar y retomar cualquier chat web (alias: gagent -r)
+gagent chat "Revisa @src/mcp_http.py"               # CLI directo (@file adjunta texto; --output-format json)
+gagent gateway start --daemon                       # Pasarela local 127.0.0.1:18080 compatible con Vertex AI
+```
+
+| Capa | Garantía |
+|---|---|
+| **Ruta oculta 192-bit** | Rutas no válidas devuelven `404` vacío sin cabecera `Server` (invisible ante escáneres CT) |
+| **Tokens HMAC con TTL** | Tokens `gmt1` autoexpirables con `readonly`/`CIDR` y `revoke <jti>`; clave maestra prohibida en URLs |
+| **Fail2Ban y Origin** | 5 fallos bloquean la IP 15 min; bloqueo `403` de `Origin` cruzado contra CSRF y DNS rebinding |
+| **Sin Shell local y `0600`** | Cero herramientas de shell arbitrario, sin `@file` en MCP, confirmación humana en `154`, apagado tras 60m inactivo y `0600` en `~/.config/gagent/` |

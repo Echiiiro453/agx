@@ -325,12 +325,9 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
                     _write_task_unlocked(tid, cur)
 
     try:
-        state = ga.load_state()
-        cookie_str = ga.load_cookie()
-        if not state.get("synced_at"):
-            state = ga.perform_sync(allow_unauth=False, quiet=True)
+        state, cookie_str = _load_auth_or_auto_refresh(sync_if_missing=True)
         if not state.get("logged_in"):
-            raise RuntimeError("当前未登录 Gemini Agent，请先在终端运行 `agx login` 同步浏览器 Cookie。")
+            raise RuntimeError("当前未登录 Gemini Agent，请先在终端运行 `agx login` 连接本机 Chrome 或导入 Cookie。")
 
         # 若指定了目标会话/URL/分享链接且尚无父坐标，先解析一次
         raw_conv_target = str(req_cfg.get("conversation_target") or "").strip()
@@ -524,6 +521,16 @@ def _tool_auth_status(args: dict[str, Any]) -> dict[str, Any]:
             state = ga.perform_sync(allow_unauth=False, quiet=True)
         except Exception as exc:  # noqa: BLE001
             sync_error = _redact_diagnostic(str(exc))
+    if not state.get("logged_in"):
+        try:
+            import chrome_cookie as _cc
+
+            ok_ref, new_ck, new_st = _cc.try_auto_refresh_from_chrome(state)
+            if ok_ref and new_ck:
+                cookie_str, state = new_ck, new_st
+                sync_error = ""
+        except Exception:  # noqa: BLE001
+            pass
     cookies = ga.cookie_to_dict(cookie_str)
     health = ga.check_cookie_health(cookies)
     defaults = ga.get_effective_defaults(state)
@@ -552,11 +559,28 @@ def _tool_auth_status(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _tool_conversations_list(args: dict[str, Any]) -> dict[str, Any]:
+def _load_auth_or_auto_refresh(*, sync_if_missing: bool = False) -> tuple[dict[str, Any], str]:
+    """加载会话态与 Cookie；若缓存已标记掉线但绑定了本机 Chrome，后台无感刷新一次。"""
     state = ga.load_state()
     cookie_str = ga.load_cookie()
+    if sync_if_missing and cookie_str and not state.get("synced_at"):
+        state = ga.perform_sync(allow_unauth=False, quiet=True)
     if not state.get("logged_in"):
-        raise RuntimeError("当前未登录，请先运行 `agx login`。")
+        try:
+            import chrome_cookie as _cc
+
+            ok_ref, new_ck, new_st = _cc.try_auto_refresh_from_chrome(state)
+            if ok_ref and new_ck:
+                return new_st, new_ck
+        except Exception:  # noqa: BLE001
+            pass
+    return state, cookie_str
+
+
+def _tool_conversations_list(args: dict[str, Any]) -> dict[str, Any]:
+    state, cookie_str = _load_auth_or_auto_refresh()
+    if not state.get("logged_in"):
+        raise RuntimeError("当前未登录或 Cookie 已过期，请先在终端运行 `agx login` 连接本机 Chrome。")
     limit = max(1, min(int(args.get("limit", 25) or 25), 50))
     include_all = bool(args.get("include_all", True))
     page_token = str(args.get("page_token") or "").strip() or None
@@ -569,6 +593,8 @@ def _tool_conversations_list(args: dict[str, Any]) -> dict[str, Any]:
         include_all=include_all,
         page_token=page_token,
     )
+    if res.get("auth_expired") and not res.get("conversations"):
+        raise RuntimeError("当前登录 Cookie 已过期失效，请在宿主机终端运行一次 `agx login` 连接本机 Chrome。")
     convs = list(res.get("conversations") or [])
     if query:
         convs = [c for c in convs if query in str(c.get("title") or "").lower() or query in str(c.get("id") or "").lower()]
@@ -577,6 +603,7 @@ def _tool_conversations_list(args: dict[str, Any]) -> dict[str, Any]:
         "count": len(convs),
         "conversations": convs,
         "next_page_token": res.get("next_page_token") or "",
+        "refreshed_from_chrome": bool(res.get("refreshed_from_chrome")),
     }
 
 
@@ -584,10 +611,9 @@ def _tool_conversation_read(args: dict[str, Any]) -> dict[str, Any]:
     target = str(args.get("conversation") or "").strip()
     if not target:
         raise ValueError("缺少必填参数 `conversation`（支持 c_xxx、网页 URL 或 share.gemini.google 分享短链）。")
-    state = ga.load_state()
-    cookie_str = ga.load_cookie()
+    state, cookie_str = _load_auth_or_auto_refresh()
     if not state.get("logged_in"):
-        raise RuntimeError("当前未登录，请先运行 `agx login`。")
+        raise RuntimeError("当前未登录或 Cookie 已过期，请先在终端运行 `agx login` 连接本机 Chrome。")
     limit = max(1, min(int(args.get("limit", 8) or 8), 20))
     max_chars = max(200, min(int(args.get("max_chars_per_turn", 4000) or 4000), 30000))
     include_thoughts = bool(args.get("include_thoughts", False))
@@ -628,9 +654,9 @@ def _tool_task_start(args: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("缺少必填参数 `prompt`。")
 
     # 校验模型/effort/通道/子模式参数，早失败不建脏任务
-    state = ga.load_state()
+    state, _ = _load_auth_or_auto_refresh()
     if not state.get("logged_in"):
-        raise RuntimeError("当前未登录 Gemini Agent，请先运行 `agx login`。")
+        raise RuntimeError("当前未登录或 Cookie 已过期，请先在终端运行 `agx login` 连接本机 Chrome。")
 
     model_arg = str(args.get("model") or "").strip() or None
     effort_arg = str(args.get("effort") or "").strip() or None

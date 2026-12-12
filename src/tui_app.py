@@ -1224,6 +1224,7 @@ class GeminiTuiApp:
                     "graphql_xsrf",
                     "flags",
                     "cookie_health",
+                    "cookie_source",
                     "available_models",
                 ):
                     if k in disk_state:
@@ -3225,34 +3226,36 @@ class GeminiTuiApp:
             self.add_notice("同步失败", [str(exc)], level="error")
 
     async def _async_list(self, limit: int, *, show_all: bool = False) -> None:
+        self._reload_auth_if_changed()
         try:
-            filter_obj = (
-                [None, None, 1, None, None, None, None, None, None, 1]
-                if show_all
-                else [None, None, 1, None, None, None, 1, None, None, 1]
-            )
-            inner_arg = ga.json.dumps([limit, None, filter_obj], separators=(",", ":"))
-            http_status, entries = await asyncio.to_thread(
-                ga.call_batchexecute,
-                "MaZiqc",
-                inner_arg,
+            res = await asyncio.to_thread(
+                isup.fetch_account_conversations,
+                self.state,
                 self.cookie_str,
-                str(self.state.get("bl") or ga.DEFAULT_BL),
-                str(self.state.get("f_sid") or ""),
-                str(self.state.get("snlm0e") or ""),
-                str(self.state.get("rpc_prefix") or ga.DEFAULT_RPC_PREFIX),
-                20,
+                limit=limit,
+                include_all=show_all,
+                timeout=20,
+                allow_interactive_bootstrap=sys.stdin.isatty(),
             )
-            lines: list[str] = []
-            for entry in entries:
-                if entry[0] == "wrb.fr" and entry[1] == "MaZiqc" and entry[2]:
-                    parsed = ga.json.loads(entry[2])
-                    convs, _ = ga.parse_maziqc_conversations(parsed)
-                    for c in convs:
-                        pin = " [置顶]" if c["pinned"] else ""
-                        lines.append(f"{c['id']}: {c['title']}{pin}")
+            self._reload_auth_if_changed()
+            http_status = str(res.get("http_status") or "无")
+            convs = list(res.get("conversations") or [])
+            lines = [
+                f"{c['id']}: {c['title']}{' [置顶]' if c.get('pinned') else ''}"
+                for c in convs
+            ]
             if not lines:
-                lines = [f"未解析到会话记录 (HTTP {http_status})"]
+                if res.get("auth_expired"):
+                    self.add_notice(
+                        "登录态已过期",
+                        [
+                            "当前 Google Cookie 已被服务端轮换失效（MaZiqc 未返回会话）。",
+                            "请按 Ctrl+Q 退出后在终端执行一次 `agx login` 自动连接本机 Chrome，之后即可自动无感续期。",
+                        ],
+                        level="error",
+                    )
+                    return
+                lines = [f"当前账号下暂无历史会话记录 (HTTP {http_status})"]
             label = "全部会话" if show_all else "近期 Agent 会话"
             self.add_notice(f"{label} (HTTP {http_status})", lines, level="info")
         except Exception as exc:  # noqa: BLE001
@@ -3268,14 +3271,27 @@ class GeminiTuiApp:
                 self.cookie_str,
                 limit=30,
                 include_all=True,
+                allow_interactive_bootstrap=sys.stdin.isatty(),
             )
         except Exception as exc:  # noqa: BLE001
             self.add_notice("拉取网页历史会话失败", [str(exc)], level="error")
             self.flash("历史会话拉取失败")
             return
+        self._reload_auth_if_changed()
         convs = list(res.get("conversations") or [])
         if not convs:
-            self.add_notice("提示", [f"未拉取到网页历史会话 (HTTP {res.get('http_status') or '无'})"], level="warn")
+            if res.get("auth_expired") or not self.state.get("logged_in"):
+                self.add_notice(
+                    "登录态已过期",
+                    [
+                        "旧 Cookie 已被 Google 轮换失效（MaZiqc 返回未授权空列表）。",
+                        "请按 Ctrl+Q 退出后在终端执行一次 `agx login`（在系统钥匙串弹窗点“始终允许”绑定 Chrome），之后 resume 与对话均会自动续期。",
+                    ],
+                    level="error",
+                )
+                self.flash("登录 Cookie 已过期，请退出运行一次 agx login 连接 Chrome", seconds=8.0)
+            else:
+                self.add_notice("提示", [f"当前 Google 账号下暂无网页历史会话 (HTTP {res.get('http_status') or '无'})"], level="warn")
             return
         self.composer_buffer.reset()
         self.picker.open({
@@ -3286,7 +3302,8 @@ class GeminiTuiApp:
         })
         if initial_filter.strip():
             self.composer_buffer.text = initial_filter.strip()
-        self.flash(f"已加载 {len(convs)} 条网页历史会话，用 ↑/↓ 滚选或直接打字过滤，Enter 接续", seconds=6.0)
+        refreshed_note = "（已从本机 Chrome 自动刷新过期 Cookie）" if res.get("refreshed_from_chrome") else ""
+        self.flash(f"已加载 {len(convs)} 条网页历史会话{refreshed_note}，用 ↑/↓ 滚选或直接打字过滤，Enter 接续", seconds=6.0)
         self.invalidate()
 
     async def _async_load_more_conversations(self, page_token: str) -> None:
@@ -3323,6 +3340,7 @@ class GeminiTuiApp:
             self.add_notice("加载目标会话失败", [str(exc)], level="error")
             self.flash("目标会话加载失败")
             return
+        self._reload_auth_if_changed()
 
         self.conv_id = str(resolved["conversation_id"])
         if resolved.get("parent_request_id"):

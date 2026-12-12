@@ -5624,7 +5624,18 @@ def cmd_list(args: argparse.Namespace) -> int:
     pal = get_palette(args)
     cookie_str = load_cookie()
     state = load_state()
-    if not state.get("synced_at"):
+    if (not cookie_str or not state.get("logged_in")) and not args.allow_unauth and sys.stdin.isatty():
+        try:
+            import chrome_cookie as _cc
+
+            ok_b, boot_ck, boot_st = _cc.bootstrap_chrome_login(palette=pal, quiet=False)
+            if ok_b:
+                cookie_str, state = boot_ck, boot_st
+                print("")
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not state.get("synced_at") and (cookie_str or args.allow_unauth):
         state = perform_sync(allow_unauth=args.allow_unauth, palette=pal)
         print("")
 
@@ -5632,53 +5643,38 @@ def cmd_list(args: argparse.Namespace) -> int:
         print("当前状态为未登录，请先执行 `agx login` 或加 --allow-unauth 探活。", file=sys.stderr)
         return 1
 
-    filter_obj = (
-        [None, None, 1, None, None, None, None, None, None, 1]
-        if args.all
-        else [None, None, 1, None, None, None, 1, None, None, 1]
-    )
-    inner_arg = json.dumps([args.limit, None, filter_obj], separators=(",", ":"))
-    http_status, entries = call_batchexecute(
-        rpc_id="MaZiqc",
-        inner_payload=inner_arg,
-        cookie_str=cookie_str,
-        bl=str(state.get("bl") or DEFAULT_BL),
-        f_sid=str(state.get("f_sid") or ""),
-        snlm0e=str(state.get("snlm0e") or ""),
-        rpc_prefix=str(state.get("rpc_prefix") or DEFAULT_RPC_PREFIX),
-        timeout=20,
-    )
+    import interactive_support as _isup
 
+    res = _isup.fetch_account_conversations(
+        state,
+        cookie_str,
+        limit=args.limit,
+        include_all=bool(args.all),
+        timeout=20,
+        allow_interactive_bootstrap=(not args.allow_unauth and sys.stdin.isatty()),
+    )
+    http_status = str(res.get("http_status") or "000")
     print(f"{pal.meta('HTTP 状态:')} {pal.ok(http_status) if http_status == '200' else pal.error(http_status)}")
-    found_rows = 0
-    had_error = False
-    for entry in entries:
-        tag = entry[0]
-        if tag == "wrb.fr" and entry[1] == "MaZiqc":
-            found_rows += 1
-            data_str = entry[2]
-            if data_str:
-                parsed = json.loads(data_str)
-                convs, next_token = parse_maziqc_conversations(parsed)
-                label = "全部会话" if args.all else "Agent 会话"
-                print(pal.header(f"获取到 {label} 列表 ({len(convs)} 条):"))
-                for item in convs:
-                    pin_tag = pal.warn(" [置顶]") if item["pinned"] else ""
-                    print(f"  - {pal.meta(item['id'])}: {item['title']}{pin_tag}")
-                if next_token:
-                    print(pal.meta(f"  (还有更多会话，nextPageToken={mask_secret(next_token, False)})"))
-            else:
-                had_error = True
-                err_obj = entry[5] if len(entry) > 5 else entry
-                print(pal.error(f"MaZiqc 返回空数据或错误: {err_obj}") + pal.warn("（若为 [7] 表示未登录或 Cookie 已失效）"))
-        elif tag == "er":
-            found_rows += 1
-            had_error = True
-            print(pal.error(f"batchexecute 返回错误帧: {entry}"))
-    if found_rows == 0:
-        print(pal.warn("未解析到 MaZiqc 响应记录。"))
+    if res.get("refreshed_from_chrome"):
+        print(pal.ok("检测到旧 Cookie 已轮换，已自动从本机 Chrome 刷新登录态。"))
+    if res.get("auth_expired") and not args.allow_unauth:
+        print(
+            pal.error("当前 Google 登录 Cookie 已过期失效，MaZiqc 未返回会话。")
+            + pal.warn("（请执行一次 `agx login` 自动连接本机 Chrome）"),
+            file=sys.stderr,
+        )
         return 1
-    return 1 if had_error else 0
+
+    convs = list(res.get("conversations") or [])
+    next_token = str(res.get("next_page_token") or "")
+    label = "全部会话" if args.all else "Agent 会话"
+    print(pal.header(f"获取到 {label} 列表 ({len(convs)} 条):"))
+    for item in convs:
+        pin_tag = pal.warn(" [置顶]") if item.get("pinned") else ""
+        print(f"  - {pal.meta(item['id'])}: {item['title']}{pin_tag}")
+    if next_token:
+        print(pal.meta(f"  (还有更多会话，nextPageToken={mask_secret(next_token, False)})"))
+    return 0 if http_status == "200" else 1
 
 
 REPL_EFFORT_CYCLE = ("auto", "low", "medium", "high", "max")
@@ -6573,13 +6569,25 @@ def _cmd_classic_repl(args: argparse.Namespace) -> int:
     pal = get_palette(args)
     cookie_str = load_cookie()
     state = load_state()
+    if (not cookie_str or not state.get("logged_in")) and not getattr(args, "allow_unauth", False) and sys.stdin.isatty():
+        try:
+            import chrome_cookie as _cc
+
+            ok_b, boot_ck, boot_st = _cc.bootstrap_chrome_login(palette=pal, quiet=False)
+            if ok_b:
+                cookie_str, state = boot_ck, boot_st
+                print("")
+        except Exception:  # noqa: BLE001
+            pass
+
     if getattr(args, "auto_sync", False) or not state.get("synced_at"):
-        state = perform_sync(allow_unauth=bool(getattr(args, "allow_unauth", False)), palette=pal)
-        print("")
+        if cookie_str or getattr(args, "allow_unauth", False):
+            state = perform_sync(allow_unauth=bool(getattr(args, "allow_unauth", False)), palette=pal)
+            print("")
 
     if not state.get("logged_in") and not getattr(args, "allow_unauth", False):
         print(
-            "当前状态为未登录。请先运行 `agx login` 导入 Cookie 并同步，"
+            "当前状态为未登录。请运行 `agx login` 自动扫描本机 Chrome 登录态（或复制浏览器 cURL 导入），"
             "或传入 --allow-unauth 仅做协议层探活。",
             file=sys.stderr,
         )

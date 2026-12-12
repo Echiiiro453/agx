@@ -155,17 +155,25 @@ def _aes128_cbc_decrypt(key: bytes, ciphertext: bytes) -> bytes | None:
 
 def _get_macos_keychain_secret(service: str, account: str) -> str:
     """读取 macOS Keychain 中的浏览器 Safe Storage 主密码（首次调用触发系统原生授权框）。"""
-    for cmd in (
+    proc: subprocess.CompletedProcess[str] | None = None
+    for idx, cmd in enumerate((
         ["security", "find-generic-password", "-w", "-s", service, "-a", account],
         ["security", "find-generic-password", "-w", "-s", service],
-    ):
+    )):
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, check=False)
         if proc.returncode == 0 and proc.stdout.strip():
             return proc.stdout.strip()
-    err = (proc.stderr or "").strip()
+        stderr_l = (proc.stderr or "").lower()
+        if idx == 0 and (
+            proc.returncode == 128
+            or "user canceled" in stderr_l
+            or "interaction is not allowed" in stderr_l
+        ):
+            break
+    err = (proc.stderr if proc is not None else "" or "").strip()
     raise RuntimeError(
         f"未能从 macOS 钥匙串读取 `{service}` ({err or '用户取消或未安装该浏览器'})。"
-        "若拒绝了钥匙串弹窗，可重新运行并在系统弹窗中点击“允许”，或改用 `agx login --clipboard` 复制 cURL。"
+        "若拒绝了钥匙串弹窗，可重新运行并在系统弹窗中点击“始终允许”，或改用 `agx login --clipboard` 复制 cURL。"
     )
 
 
@@ -497,6 +505,31 @@ def try_auto_refresh_from_chrome(state: dict[str, Any]) -> tuple[bool, str, dict
                         ga.save_state(disk)
                         new_state["cookie_source"] = disk["cookie_source"]
                     return True, cand["cookie_str"], new_state
+        except Exception:  # noqa: BLE001
+            return False, "", state
+    return False, "", state
+
+
+def refresh_or_bootstrap_session(
+    state: dict[str, Any],
+    *,
+    allow_interactive_bootstrap: bool = False,
+) -> tuple[bool, str, dict[str, Any]]:
+    """统一会话自愈入口：已绑定 Chrome 时无感刷新；未绑定但在交互终端时尝试首次扫描绑定本机 Chrome。"""
+    if not is_supported_platform():
+        return False, "", state
+    src = state.get("cookie_source")
+    if isinstance(src, dict) and src.get("mode") == "chrome":
+        return try_auto_refresh_from_chrome(state)
+    if allow_interactive_bootstrap and sys.stdin.isatty():
+        try:
+            ok_b, new_ck, new_st = bootstrap_chrome_login(
+                authuser=str(state.get("authuser") or "0"),
+                quiet=True,
+                auto_refresh=True,
+            )
+            if ok_b and new_ck:
+                return True, new_ck, new_st
         except Exception:  # noqa: BLE001
             return False, "", state
     return False, "", state

@@ -389,6 +389,8 @@ def fetch_conversation_turns(
     *,
     limit: int = 10,
     timeout: int = 20,
+    allow_interactive_bootstrap: bool = False,
+    _retried: bool = False,
 ) -> list[dict[str, Any]]:
     """通过只读 batchexecute hNvQHb 拉取指定会话历史轮次（按时间正序：旧 -> 新）。"""
     import agx_cli as ga
@@ -407,19 +409,50 @@ def fetch_conversation_turns(
         rpc_prefix=str(state.get("rpc_prefix") or ga.DEFAULT_RPC_PREFIX),
         timeout=timeout,
     )
+    raw_turns: list[Any] = []
+    rpc_error = http_status != "200"
+    if http_status == "200":
+        for entry in entries:
+            if not isinstance(entry, list) or not entry:
+                continue
+            if entry[0] == "er":
+                rpc_error = True
+            elif len(entry) >= 3 and entry[0] == "wrb.fr" and entry[1] == "hNvQHb":
+                if entry[2]:
+                    try:
+                        parsed = json.loads(entry[2])
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, list) and parsed and isinstance(parsed[0], list):
+                        raw_turns = parsed[0]
+                        break
+                else:
+                    rpc_error = True
+
+    if not raw_turns and rpc_error and not _retried:
+        try:
+            import chrome_cookie as _cc
+
+            ok_ref, new_ck, new_st = _cc.refresh_or_bootstrap_session(
+                state,
+                allow_interactive_bootstrap=allow_interactive_bootstrap,
+            )
+            if ok_ref and new_ck:
+                state.update(new_st)
+                return fetch_conversation_turns(
+                    cid,
+                    state,
+                    new_ck,
+                    limit=limit,
+                    timeout=timeout,
+                    allow_interactive_bootstrap=False,
+                    _retried=True,
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
     if http_status != "200":
         return []
-
-    raw_turns: list[Any] = []
-    for entry in entries:
-        if isinstance(entry, list) and len(entry) >= 3 and entry[0] == "wrb.fr" and entry[1] == "hNvQHb" and entry[2]:
-            try:
-                parsed = json.loads(entry[2])
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, list) and parsed and isinstance(parsed[0], list):
-                raw_turns = parsed[0]
-                break
 
     parsed_turns: list[dict[str, Any]] = []
     for t in raw_turns:
@@ -590,8 +623,10 @@ def fetch_account_conversations(
     include_all: bool = True,
     page_token: str | None = None,
     timeout: int = 20,
+    allow_interactive_bootstrap: bool = False,
+    _retried: bool = False,
 ) -> dict[str, Any]:
-    """通过只读 batchexecute MaZiqc 拉取账号下的历史会话列表（含下一页游标）。"""
+    """通过只读 batchexecute MaZiqc 拉取账号下的历史会话列表（遇到旧 Cookie 轮换失效时自动从本机 Chrome 自愈重拉）。"""
     import agx_cli as ga
 
     filter_obj = (
@@ -612,15 +647,81 @@ def fetch_account_conversations(
     )
     convs: list[dict[str, Any]] = []
     next_tok = ""
+    rpc_error = http_status != "200"
     if http_status == "200":
         for entry in entries:
-            if isinstance(entry, list) and len(entry) >= 3 and entry[0] == "wrb.fr" and entry[1] == "MaZiqc" and entry[2]:
-                convs, next_tok = ga.parse_maziqc_conversations(json.loads(entry[2]))
-                break
+            if not isinstance(entry, list) or not entry:
+                continue
+            if entry[0] == "er":
+                rpc_error = True
+            elif len(entry) >= 3 and entry[0] == "wrb.fr" and entry[1] == "MaZiqc":
+                if entry[2]:
+                    convs, next_tok = ga.parse_maziqc_conversations(json.loads(entry[2]))
+                    break
+                rpc_error = True
+
+    auth_expired = False
+    if not _retried and (rpc_error or (not convs and not page_token)):
+        need_chrome_recover = False
+        if not cookie_str or http_status in ("401", "403") or rpc_error:
+            need_chrome_recover = True
+        else:
+            # MaZiqc 在 Cookie 过期退化为访客态时可能返回 HTTP 200 + 空数组；在线核验一次真实登录态以区分"真新号 0 记录"与"Cookie 已过期"
+            try:
+                old_snlm0e = str(state.get("snlm0e") or "")
+                synced = ga.perform_sync(allow_unauth=False, quiet=True)
+                state.update(synced)
+                if not synced.get("logged_in"):
+                    need_chrome_recover = True
+                elif synced.get("snlm0e") and str(synced.get("snlm0e")) != old_snlm0e:
+                    return fetch_account_conversations(
+                        state,
+                        cookie_str,
+                        limit=limit,
+                        include_all=include_all,
+                        page_token=page_token,
+                        timeout=timeout,
+                        allow_interactive_bootstrap=False,
+                        _retried=True,
+                    )
+            except Exception:  # noqa: BLE001
+                need_chrome_recover = True
+
+        if need_chrome_recover:
+            recovered = False
+            try:
+                import chrome_cookie as _cc
+
+                ok_ref, new_ck, new_st = _cc.refresh_or_bootstrap_session(
+                    state,
+                    allow_interactive_bootstrap=allow_interactive_bootstrap,
+                )
+                if ok_ref and new_ck:
+                    state.update(new_st)
+                    retried_res = fetch_account_conversations(
+                        state,
+                        new_ck,
+                        limit=limit,
+                        include_all=include_all,
+                        page_token=page_token,
+                        timeout=timeout,
+                        allow_interactive_bootstrap=False,
+                        _retried=True,
+                    )
+                    retried_res["refreshed_from_chrome"] = True
+                    return retried_res
+            except Exception:  # noqa: BLE001
+                recovered = False
+            if not recovered:
+                auth_expired = True
+                state["logged_in"] = False
+
     return {
         "http_status": http_status,
         "conversations": convs,
         "next_page_token": next_tok,
+        "auth_expired": auth_expired,
+        "refreshed_from_chrome": False,
     }
 
 
@@ -654,8 +755,21 @@ def run_conversation_picker_cli(
     filt = query.strip()
 
     def _load_page() -> None:
-        nonlocal next_tok
-        res = fetch_account_conversations(state, cookie_str, limit=limit, include_all=True, page_token=next_tok)
+        nonlocal next_tok, cookie_str
+        res = fetch_account_conversations(
+            state,
+            cookie_str,
+            limit=limit,
+            include_all=True,
+            page_token=next_tok,
+            allow_interactive_bootstrap=True,
+        )
+        if res.get("refreshed_from_chrome"):
+            import agx_cli as _ga
+
+            cookie_str = _ga.load_cookie() or cookie_str
+        if res.get("auth_expired") and not res.get("conversations"):
+            print(pal.error("当前登录 Cookie 已过期失效，请先在终端运行一次 `agx login` 自动连接本机 Chrome。"))
         seen_ids = {c["id"] for c in all_convs}
         for c in res["conversations"]:
             if c["id"] not in seen_ids:
@@ -716,31 +830,26 @@ def _search_account_conversations_by_title(
     if not want_norm:
         return None
 
-
-    filter_obj = [None, None, 1, None, None, None, None, None, None, 1]
     page_token: str | None = None
     fallback_match: dict[str, Any] | None = None
+    cur_ck = cookie_str
 
-    for _ in range(max_pages):
-        inner_arg = json.dumps([page_size, page_token, filter_obj], separators=(",", ":"))
-        http_status, entries = ga.call_batchexecute(
-            rpc_id="MaZiqc",
-            inner_payload=inner_arg,
-            cookie_str=cookie_str,
-            bl=str(state.get("bl") or ga.DEFAULT_BL),
-            f_sid=str(state.get("f_sid") or ""),
-            snlm0e=str(state.get("snlm0e") or ""),
-            rpc_prefix=str(state.get("rpc_prefix") or ga.DEFAULT_RPC_PREFIX),
+    for page_idx in range(max_pages):
+        res = fetch_account_conversations(
+            state,
+            cur_ck,
+            limit=page_size,
+            include_all=True,
+            page_token=page_token,
             timeout=20,
+            allow_interactive_bootstrap=(page_idx == 0 and sys.stdin.isatty()),
         )
-        if http_status != "200":
+        if res.get("refreshed_from_chrome"):
+            cur_ck = ga.load_cookie() or cur_ck
+        if res.get("http_status") != "200":
             break
-        convs: list[dict[str, Any]] = []
-        next_tok = ""
-        for entry in entries:
-            if isinstance(entry, list) and len(entry) >= 3 and entry[0] == "wrb.fr" and entry[1] == "MaZiqc" and entry[2]:
-                convs, next_tok = ga.parse_maziqc_conversations(json.loads(entry[2]))
-                break
+        convs = list(res.get("conversations") or [])
+        next_tok = str(res.get("next_page_token") or "")
         for c in convs:
             ct = str(c.get("title") or "").strip()
             if ct == want_exact:

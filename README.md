@@ -70,17 +70,18 @@ agx mcp-http token --ttl 30m                    # Issues 30m self-expiring Beare
 <img src="assets/vertex.svg" width="16" height="16" align="absmiddle" /> **Terminal TUI, CLI & Vertex AI SDK Gateway**
 
 ```bash
-agx                                              # Full-screen TUI (drag-to-copy enabled, pygments code highlight)
-agx resume [keyword]                             # Search & resume any web chat without IDs (alias: agx -r)
-agx -r https://share.gemini.google/ExAmPlEShArE  # Continue from share short link / URL / c_xxx
+agx                                              # Full-screen TUI (trackpad history scroll + direct mouse drag-to-copy + pygments)
+agx resume [keyword]                             # Search & resume 40-200 turns of web history (auto-heals expired Chrome session)
+agx -r https://share.gemini.google/ExAmPlEShArE  # Continue from share short link / URL / c_xxx (add --classic for native scrollback)
 agx chat "Audit @src/mcp_http.py"                # One-shot CLI (@file inlines local text; --output-format json)
 agx gateway start --daemon                       # Local 127.0.0.1:18080 Vertex AI gateway for google-genai SDK
 ```
 
 | TUI Key / Command | Function |
 |---|---|
-| `Shift+Tab` / `Ctrl+O` | Cycle effort (`auto..max`) / Toggle `∴ Thinking` tree (`expanded/compact/off`) |
-| `Ctrl+P` / `/pick` / `/resume` | Answer `151` forms & `154` cards / Search & switch web conversations |
+| `Trackpad / ↑↓` / `Option+↑↓` | Smooth history scroll via `DECSET 1007` (keeps left-click drag-to-copy intact) / Cycle input history |
+| `Shift+Tab` / `Ctrl+O` / `Ctrl+Q` | Cycle effort (`auto..max`) / Toggle `∴ Thinking` tree (`expanded/compact/off`) / Instant quit |
+| `Ctrl+P` / `/resume` / `/more [N]` | Answer `151`/`154` cards / Switch web chats / Load up to `200` earlier turns (`/top`, `/bottom`) |
 | `/copy [code\|N]` / `/export` | Copy cleaned reply or N-th code block / Export `0600` Markdown |
 
 **Zero-Trust Public Security**

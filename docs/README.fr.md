@@ -67,8 +67,8 @@ agx mcp-http token --ttl 30m                    # Jeton auto-expirable 30m (coup
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI, CLI & Sécurité Zero-Trust**
 
 ```bash
-agx                                              # TUI plein écran (copie souris directe + pygments)
-agx resume [mot-clé]                             # Rechercher et reprendre tout chat web (alias : agx -r)
+agx                                              # TUI plein écran (défilement pavé tactile DECSET 1007 + copie souris directe)
+agx resume [mot-clé]                             # Reprendre 40 à 200 tours d'historique web (/more + renouvellement auto Chrome)
 agx chat "Audite @src/mcp_http.py"               # CLI direct (@file joint un texte; --output-format json)
 agx gateway start --daemon                       # Passerelle locale 127.0.0.1:18080 compatible Vertex AI
 ```

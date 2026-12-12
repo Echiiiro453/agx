@@ -67,9 +67,9 @@ agx mcp-http token --ttl 30m                    # 30 分自動失効トークン
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI・CLI・Vertex AI ゲートウェイ**
 
 ```bash
-agx                                              # フルスクリーン TUI (ドラッグ選択コピー・pygments 対応)
-agx resume [キーワード]                           # ID 不要で全 Web 会話を検索・再開 (短縮: agx -r)
-agx -r https://share.gemini.google/ExAmPlEShArE  # 共有リンク / URL / c_xxx から再開
+agx                                              # フルスクリーン TUI (トラックパッド履歴スクロール + マウスドラッグ選択コピー両立)
+agx resume [キーワード]                           # ID 不要で 40〜200 ターンの Web 履歴を検索・再開 (/more 対応・Chrome 自動セッション更新)
+agx -r https://share.gemini.google/ExAmPlEShArE  # 共有リンク / URL / c_xxx から再開 (--classic でネイティブスクロール)
 agx chat "@src/mcp_http.py を監査"                # 単発 CLI (@file 添付; --output-format json 対応)
 agx gateway start --daemon                       # 127.0.0.1:18080 Vertex AI SDK 互換ゲートウェイ
 ```

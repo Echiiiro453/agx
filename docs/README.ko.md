@@ -67,9 +67,9 @@ agx mcp-http token --ttl 30m                    # 30분 자동 만료 토큰 발
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **터미널 TUI, CLI 및 Vertex AI 게이트웨이**
 
 ```bash
-agx                                              # 풀스크린 TUI (마우스 드래그 복사 및 pygments 구문 강조)
-agx resume [키워드]                               # ID 없이 모든 웹 채팅 검색·재개 (단축: agx -r)
-agx -r https://share.gemini.google/ExAmPlEShArE  # 공유 링크 / URL / c_xxx 이어하기
+agx                                              # 풀스크린 TUI (트랙패드 DECSET 1007 히스토리 스크롤 + 마우스 드래그 복사 동시 지원)
+agx resume [키워드]                               # ID 없이 40~200턴 웹 채팅 검색·재개 (/more 더보기 및 Chrome 세션 자동 갱신)
+agx -r https://share.gemini.google/ExAmPlEShArE  # 공유 링크 / URL / c_xxx 이어하기 (--classic 네이티브 스크롤백)
 agx chat "@src/mcp_http.py 검토"                  # 단발성 CLI (@file 인라인 첨부; --output-format json)
 agx gateway start --daemon                       # 로컬 127.0.0.1:18080 Vertex AI SDK 호환 게이트웨이
 ```

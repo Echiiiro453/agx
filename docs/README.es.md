@@ -67,8 +67,8 @@ agx mcp-http token --ttl 30m                    # Token temporal de 30m (cerrar:
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI, CLI y Defensa Zero-Trust**
 
 ```bash
-agx                                              # TUI a pantalla completa (arrastrar para copiar + pygments)
-agx resume [filtro]                              # Buscar y retomar cualquier chat web (alias: agx -r)
+agx                                              # TUI a pantalla completa (scroll de historial por trackpad + arrastrar para copiar)
+agx resume [filtro]                              # Buscar y retomar 40-200 turnos web (/more y autorrenovación de sesión desde Chrome)
 agx chat "Revisa @src/mcp_http.py"               # CLI directo (@file adjunta texto; --output-format json)
 agx gateway start --daemon                       # Pasarela local 127.0.0.1:18080 compatible con Vertex AI
 ```

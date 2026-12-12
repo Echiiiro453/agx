@@ -70,17 +70,18 @@ agx mcp-http token --ttl 30m                    # 签发 30 分钟自动失效�
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **终端 TUI、单轮 CLI 与 Vertex AI 网关**
 
 ```bash
-agx                                              # 启动全屏 TUI (默认关闭鼠标捕获可直接拖选复制代码)
-agx resume [关键词]                               # 免传 ID 搜索接续全部网页历史聊天 (简写: agx -r)
-agx -r https://share.gemini.google/ExAmPlEShArE  # 直接接续分享短链 / 网页 URL / c_xxx
+agx                                              # 全屏 TUI (触控板/滚轮顺滑滚历史 + 鼠标左键直接拖选复制代码 + pygments 高亮)
+agx resume [关键词]                               # 免传 ID 搜索接续 40~200 轮网页历史聊天 (Cookie 轮换过期自动从 Chrome 续期)
+agx -r https://share.gemini.google/ExAmPlEShArE  # 直接接续分享短链 / 网页 URL / c_xxx (加 --classic 切终端原生主屏幕回滚)
 agx chat "审阅 @src/mcp_http.py"                  # 单轮对话 (@file 内联本地文本; --output-format json)
 agx gateway start --daemon                       # 启动本地 127.0.0.1:18080 Vertex AI SDK 兼容网关
 ```
 
 | TUI 快捷操作 | 功能 |
 |---|---|
-| `Shift+Tab` / `Ctrl+O` | 切换思考强度 (`auto..max`) / 切换 `∴ Thinking` 思考树 (`expanded/compact/off`) |
-| `Ctrl+P` / `/pick` / `/resume` | 回答 `151` 问卷与 `154` 确认卡 / 实时搜索切换网页历史会话 |
+| `触控板 / 滚轮 / ↑↓` · `Option+↑↓` | 基于 `DECSET 1007` 顺滑滚动历史记录（完全保留鼠标直接划选复制代码） · 翻阅历史输入提问 |
+| `Shift+Tab` / `Ctrl+O` / `Ctrl+Q` | 切换思考强度 (`auto..max`) / 切换 `∴ Thinking` 思考树 (`expanded/compact/off`) / 一键退出 |
+| `Ctrl+P` / `/resume` / `/more [N]` | 回答 `151` 问卷与 `154` 确认卡 / 搜索切换网页会话 / 拉取最多 `200` 轮更早历史 (`/top`, `/bottom`) |
 | `/copy [code\|编号]` / `/export` | 一键复制清洗后回复或第 N 个代码块 / 导出 `0600` Markdown |
 
 **公网零信任安全防线**

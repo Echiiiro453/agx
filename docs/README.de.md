@@ -67,8 +67,8 @@ agx mcp-http token --ttl 30m                    # 30-Minuten-Token erstellen (st
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI, CLI & Zero-Trust-Schutz**
 
 ```bash
-agx                                              # Vollbild-TUI (direktes Markieren/Kopieren + pygments)
-agx resume [Suchwort]                            # Alle Web-Chats ohne ID suchen & fortsetzen (Alias: agx -r)
+agx                                              # Vollbild-TUI (Trackpad-Verlaufsscrollen via DECSET 1007 + direktes Maus-Kopieren)
+agx resume [Suchwort]                            # 40–200 Web-Verlaufsrunden fortsetzen (/more + automatische Chrome-Session-Erneuerung)
 agx chat "Prüfe @src/mcp_http.py"                # Direkt-CLI (@file bettet Text ein; --output-format json)
 agx gateway start --daemon                       # Lokales 127.0.0.1:18080 Vertex-AI-Gateway
 ```

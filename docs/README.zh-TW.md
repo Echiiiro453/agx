@@ -67,8 +67,8 @@ agx mcp-http token --ttl 30m                    # 簽發 30 分鐘自動失效�
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **終端機 TUI、CLI 與安全防線**
 
 ```bash
-agx                                              # 啟動全螢幕 TUI (預設關閉滑鼠擷取可直接拖選複製)
-agx resume [關鍵字]                               # 免傳 ID 搜尋接續全部網頁對話 (簡寫: agx -r)
+agx                                              # 全螢幕 TUI (觸控板 DECSET 1007 捲動歷史 + 滑鼠左鍵直接拖選複製程式碼)
+agx resume [關鍵字]                               # 免傳 ID 搜尋接續 40~200 輪網頁對話 (/more 拉取更早歷史，Cookie 過期自動從 Chrome 續期)
 agx chat "審閱 @src/mcp_http.py"                  # 單輪 CLI (@file 內嵌文字; --output-format json)
 agx gateway start --daemon                       # 啟動本機 127.0.0.1:18080 Vertex AI 相容閘道
 ```

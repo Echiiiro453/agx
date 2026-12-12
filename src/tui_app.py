@@ -70,7 +70,10 @@ TUI_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/key", "查看、生成或轮换 Vertex AI 网关 API Key"),
     ("/copy", "复制最近一条回复，或 /copy <编号|code> 一键复制指定代码块"),
     ("/export", "将当前会话导出为本地 Markdown 文件（如 /export ./note.md）"),
-    ("/mouse", "开关鼠标滚轮捕获（关闭后可直接鼠标划选文字）"),
+    ("/more", "为当前接续会话拉取更早的历史轮次（如 /more 100）"),
+    ("/top", "滚动到当前对话历史最顶部"),
+    ("/bottom", "滚动回当前对话最新底部并恢复自动跟随"),
+    ("/mouse", "开关鼠标滚轮直接捕获（默认关闭以支持鼠标左键直接划选复制，触控板通过 1007 协议原生可滚）"),
     ("/new", "开启全新会话（保留模型、effort 与网关状态）"),
     ("/resume", "弹出 Gemini 网页历史会话选择面板（或传关键字/ID/分享链接）"),
     ("/continue", "/resume 的别名（直接选择或接续网页历史会话）"),
@@ -1038,15 +1041,18 @@ class TranscriptControl(UIControl):
         )
 
     def get_vertical_scroll(self, _window: Window) -> int:
-        max_scroll = max(0, self.last_line_count - self.last_height)
+        max_scroll = self.max_scroll()
         if self.auto_follow:
             self.scroll_offset = max_scroll
         else:
             self.scroll_offset = max(0, min(self.scroll_offset, max_scroll))
         return self.scroll_offset
 
+    def max_scroll(self) -> int:
+        return max(0, self.last_line_count - self.last_height)
+
     def scroll_by(self, delta: int) -> None:
-        max_scroll = max(0, self.last_line_count - self.last_height)
+        max_scroll = self.max_scroll()
         target = max(0, min(self.scroll_offset + delta, max_scroll))
         self.scroll_offset = target
         self.auto_follow = target >= max_scroll
@@ -1151,7 +1157,9 @@ class GeminiTuiApp:
         self.footer_flash: str = self._startup_notice
         self.footer_flash_until: float = time.monotonic() + 5.0 if self._startup_notice else 0.0
         self._last_ctrl_c_ts: float = 0.0
-        # 默认关闭鼠标捕获，确保终端可直接鼠标拖选复制文字与代码（需要滚轮时输入 /mouse 开启）
+        self._last_scroll_ev_ts: float = 0.0
+        self._loaded_history_limit: int = 40
+        # 默认关闭鼠标点击捕获以保留终端原生鼠标左键划选复制，同时启用 DECSET 1007 Alternate Scroll 让触控板/滚轮顺滑滚动历史
         self.mouse_enabled: bool = False
 
         # Vertex AI 网关面板与控制器
@@ -1561,10 +1569,16 @@ class GeminiTuiApp:
         return out
 
     def _render_scroll_hint(self) -> StyleAndTextTuples:
+        total_lines = max(1, self.transcript_control.last_line_count)
+        max_sc = max(1, self.transcript_control.max_scroll())
+        cur_sc = max(0, min(self.transcript_control.scroll_offset, max_sc))
+        pct = int(round((cur_sc / max_sc) * 100))
+        top_line = cur_sc + 1
+        bot_line = min(total_lines, cur_sc + self.transcript_control.last_height)
         return [
             (
                 "class:scroll.hint",
-                " ↑ 已暂停跟随滚动 · PgDn/滚轮向下 或 空输入按 End 回到底部 ",
+                f" ↑ 历史回看 ({pct}% · 行 {top_line}-{bot_line}/{total_lines}) · 触控板/↑↓ 滚动 · PgUp/PgDn 快翻 · End 回到底部 ",
             )
         ]
 
@@ -1642,7 +1656,7 @@ class GeminiTuiApp:
                 ("class:footer", "│ Shift+Tab effort · Ctrl+O 思考 · Ctrl+G Vertex网关 · /help"),
             ]
             return _clip_fragments_to_width(raw, cols)
-        mouse_tag = "滚轮:开(⌥拖选)" if self.mouse_enabled else "划选复制:开(PgUp/Dn翻页)"
+        mouse_tag = "滚轮捕获:开(⌥拖选)" if self.mouse_enabled else "触控板滚动+划选复制:开"
         if cols >= 92:
             raw = [
                 ("class:footer.key", " Shift+Tab"),
@@ -1653,10 +1667,10 @@ class GeminiTuiApp:
                 ("class:footer", " 选择面板 · "),
                 ("class:footer.key", "Ctrl+G"),
                 ("class:footer", " 网关 · "),
-                ("class:footer.key", "PgUp/Dn"),
-                ("class:footer", " 滚动 · "),
-                ("class:footer.key", "Ctrl+C"),
-                ("class:footer", f" 退出 · {mouse_tag}"),
+                ("class:footer.key", "滚轮/↑↓"),
+                ("class:footer", " 滚历史 · "),
+                ("class:footer.key", "⌥↑↓"),
+                ("class:footer", f" 翻输入 · {mouse_tag}"),
             ]
         else:
             raw = [
@@ -2128,17 +2142,33 @@ class GeminiTuiApp:
             self.transcript_control.scroll_by(step)
             self.invalidate()
 
+        def _next_scroll_step() -> int:
+            now = time.monotonic()
+            dt = now - self._last_scroll_ev_ts
+            self._last_scroll_ev_ts = now
+            if dt < 0.018:
+                return 4
+            if dt < 0.048:
+                return 3
+            return 2
+
         @kb.add("s-up")
-        @kb.add("escape", "up")
         def _scroll_up(_event: Any) -> None:
             self.transcript_control.scroll_by(-3)
             self.invalidate()
 
         @kb.add("s-down")
-        @kb.add("escape", "down")
         def _scroll_down(_event: Any) -> None:
             self.transcript_control.scroll_by(3)
             self.invalidate()
+
+        @kb.add("escape", "up")
+        def _history_prev(event: Any) -> None:
+            event.current_buffer.history_backward()
+
+        @kb.add("escape", "down")
+        def _history_next(event: Any) -> None:
+            event.current_buffer.history_forward()
 
         @kb.add("home", filter=Condition(lambda: not self.composer_buffer.text))
         def _scroll_home(_event: Any) -> None:
@@ -2223,6 +2253,12 @@ class GeminiTuiApp:
             if not self.is_streaming and not event.current_buffer.text:
                 event.app.exit(result=0)
 
+        @kb.add("c-q")
+        def _on_ctrl_q(event: Any) -> None:
+            if self.is_streaming and self.active_cancel is not None:
+                self.active_cancel.set()
+            event.app.exit(result=0)
+
         @kb.add("up")
         def _on_up(event: Any) -> None:
             if self.picker.active and (self.picker.kind() == "conversation_picker" or not self.picker.editing_custom):
@@ -2235,7 +2271,15 @@ class GeminiTuiApp:
                 return
             if buf.document.cursor_position_row > 0:
                 buf.cursor_up()
-            else:
+                return
+            step = _next_scroll_step()
+            if self.transcript_control.max_scroll() > 0 and (
+                self.transcript_control.auto_follow or self.transcript_control.scroll_offset > 0
+            ):
+                self.transcript_control.scroll_by(-step)
+                self.invalidate()
+                return
+            if not buf.text:
                 buf.history_backward()
 
         @kb.add("down")
@@ -2250,7 +2294,13 @@ class GeminiTuiApp:
                 return
             if buf.document.cursor_position_row < buf.document.line_count - 1:
                 buf.cursor_down()
-            else:
+                return
+            step = _next_scroll_step()
+            if not self.transcript_control.auto_follow and self.transcript_control.max_scroll() > 0:
+                self.transcript_control.scroll_by(step)
+                self.invalidate()
+                return
+            if not buf.text:
                 buf.history_forward()
 
         @kb.add("enter")
@@ -2858,9 +2908,9 @@ class GeminiTuiApp:
                     "/mouse                   开关鼠标滚轮捕获（默认关闭，保持自由划选复制）",
                     "/gw start [端口]         在 TUI 内启动 Vertex AI 兼容 API 网关",
                     "/gw stop / status / key / rotate / snippet / copy  管理网关与 Vertex Key",
-                    "/new / /continue [ID/URL] / /pick [编号] / /save  会话与交互选择管理",
+                    "/new / /resume [关键字/ID] / /more [轮数] / /top / /bottom / /pick [编号] / /save",
                     "/models / /status / /history / /list [条数] [all] / /sync / /clear / /exit",
-                    "快捷键: Shift+Tab 换effort · Ctrl+O 切思考 · Ctrl+P 选择面板 · Ctrl+G 网关 · PgUp/Dn 滚动",
+                    "快捷键: 触控板/滚轮/↑↓ 滚动历史 · Option+↑↓ 翻输入历史 · Shift+Tab 换effort · Ctrl+O 思考 · Ctrl+P 面板",
                 ],
                 level="info",
             )
@@ -2938,9 +2988,40 @@ class GeminiTuiApp:
                 loop.create_task(self._async_export(arg))
             return True
 
+        if cmd_l == "/top":
+            self.transcript_control.scroll_to_top()
+            self.flash("已滚动至当前历史记录顶部（按 End 或 /bottom 回到最新底部）")
+            self.invalidate()
+            return True
+
+        if cmd_l == "/bottom":
+            self.transcript_control.scroll_to_bottom()
+            self.flash("已回到最新底部并恢复自动跟随")
+            self.invalidate()
+            return True
+
+        if cmd_l == "/more":
+            if not self.conv_id:
+                self.add_notice("提示", ["当前尚未接续任何历史会话，请先用 /resume 选择历史对话。"], level="warn")
+                return True
+            want_limit = min(200, max(60, self._loaded_history_limit * 2))
+            if arg and arg.strip().isdigit():
+                want_limit = min(200, max(10, int(arg.strip())))
+            loop = self._loop
+            if loop is not None:
+                self.flash(f"正在拉取最近 {want_limit} 轮更早的历史对话…")
+                loop.create_task(self._async_load_conversation(self.conv_id, history_limit=want_limit, jump_to_top=True))
+            return True
+
         if cmd_l == "/mouse":
             self.mouse_enabled = not self.mouse_enabled
-            state_txt = "已开启鼠标滚轮捕获" if self.mouse_enabled else "已关闭鼠标捕获（可直接用鼠标拖选复制文字）"
+            if not self.mouse_enabled:
+                self._set_alternate_scroll(True)
+            state_txt = (
+                "已开启鼠标滚轮直接捕获（此时拖选复制需按住 Option 键）"
+                if self.mouse_enabled
+                else "已恢复自由划选复制模式（鼠标可直接拖选代码，触控板通过 1007 协议滚动历史）"
+            )
             self.flash(state_txt)
             self.touch()
             return True
@@ -3325,9 +3406,16 @@ class GeminiTuiApp:
         except Exception as exc:  # noqa: BLE001
             self.add_notice("加载更多会话失败", [str(exc)], level="error")
 
-    async def _async_load_conversation(self, target: str) -> None:
-        """异步解析任意会话 ID / 网页URL / 分享链接，回放历史对话并挂载末轮父坐标与选择卡片。"""
+    async def _async_load_conversation(
+        self,
+        target: str,
+        *,
+        history_limit: int = 40,
+        jump_to_top: bool = False,
+    ) -> None:
+        """异步解析任意会话 ID / 网页URL / 分享链接，回放完整历史对话并挂载末轮父坐标与选择卡片。"""
         self._reload_auth_if_changed()
+        req_limit = max(8, min(int(history_limit or 40), 200))
         try:
             resolved = await asyncio.to_thread(
                 isup.resolve_conversation_target,
@@ -3335,7 +3423,7 @@ class GeminiTuiApp:
                 self.state,
                 self.cookie_str,
                 load_turns=True,
-                history_limit=8,
+                history_limit=req_limit,
             )
         except Exception as exc:  # noqa: BLE001
             self.add_notice("加载目标会话失败", [str(exc)], level="error")
@@ -3344,6 +3432,7 @@ class GeminiTuiApp:
         self._reload_auth_if_changed()
 
         self.conv_id = str(resolved["conversation_id"])
+        self._loaded_history_limit = req_limit
         if resolved.get("parent_request_id"):
             self.parent_req_id = str(resolved["parent_request_id"])
         if resolved.get("parent_response_id"):
@@ -3351,23 +3440,24 @@ class GeminiTuiApp:
 
         turns = list(resolved.get("turns") or [])
         title_s = f" · {resolved['title']}" if resolved.get("title") else ""
+        more_tip = "；如需拉取更早记录输入 /more 100" if len(turns) >= req_limit else ""
         self.entries = [{"kind": "welcome"}]
         self.add_notice(
             f"已接续历史会话 {self.conv_id}{title_s}",
             [
                 f"父坐标: requestId={self.parent_req_id or '-'} · responseId={self.parent_resp_id or '-'}",
-                f"已加载最近 {len(turns)} 轮历史记录（下方可直接继续追问）",
+                f"已完整加载最近 {len(turns)} 轮历史对话（直接用触控板/滚轮或 ↑/↓ 向上滚动回看{more_tip}）",
             ],
             level="ok",
         )
-        for t in turns[-6:]:
+        for idx, t in enumerate(turns, 1):
             if t.get("user_text"):
-                self.entries.append({"kind": "user", "text": str(t["user_text"]), "time": "历史"})
+                self.entries.append({"kind": "user", "text": str(t["user_text"]), "time": f"历史 #{idx}"})
             self.entries.append({
                 "kind": "turn",
                 "prompt": str(t.get("user_text") or ""),
-                "model_display": "历史记录",
-                "actual_model": "历史记录",
+                "model_display": f"历史记录 #{idx}",
+                "actual_model": f"历史记录 #{idx}",
                 "effort": self.effort,
                 "markdown_mode": self.markdown_mode,
                 "statuses": [],
@@ -3395,8 +3485,11 @@ class GeminiTuiApp:
             elif primary_p is not None:
                 self.flash("末轮附带推荐选项，按 Ctrl+P 或 /pick 快速选择", seconds=5.0)
         else:
-            self.flash(f"已接续会话 {self.conv_id} ({len(turns)} 轮历史)")
-        self.transcript_control.auto_follow = True
+            self.flash(f"已加载 {len(turns)} 轮历史对话，触控板/滚轮/↑↓ 可随时上下滚动回看", seconds=6.0)
+        if jump_to_top:
+            self.transcript_control.scroll_to_top()
+        else:
+            self.transcript_control.auto_follow = True
         if self._pending_initial_prompt:
             pending_p = self._pending_initial_prompt
             self._pending_initial_prompt = ""
@@ -3419,6 +3512,17 @@ class GeminiTuiApp:
         if new_ext != self.gw_external_running:
             self.gw_external_running = new_ext
             self.touch()
+
+    def _set_alternate_scroll(self, enabled: bool) -> None:
+        """显式启用/复位 xterm DECSET 1007 (Alternate Scroll Mode)：
+        在备用屏幕且未劫持鼠标左键复制时，将触控板/滚轮滑动转为方向键滚动聊天历史。
+        """
+        seq = "\x1b[?1007h" if enabled else "\x1b[?1007l"
+        try:
+            self.app.output.write_raw(seq)
+            self.app.output.flush()
+        except Exception:  # noqa: BLE001
+            pass
 
     async def run_async(self) -> int:
         """在 asyncio 循环内启动全屏 TUI 并负责退出清理。"""
@@ -3450,9 +3554,10 @@ class GeminiTuiApp:
             self._start_chat_turn(initial_prompt.strip())
 
         try:
-            result = await self.app.run_async()
+            result = await self.app.run_async(pre_run=lambda: self._set_alternate_scroll(True))
             return int(result or 0)
         finally:
+            self._set_alternate_scroll(False)
             if self.active_cancel is not None:
                 self.active_cancel.set()
             if self._spinner_task is not None and not self._spinner_task.done():

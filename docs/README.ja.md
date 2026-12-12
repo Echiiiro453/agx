@@ -24,7 +24,7 @@
 Antigravity / Gemini の利用枠を 2 倍にできるよう agx を自動設定してください（ブラウザの cURL コピーと Tailscale 認証 URL のクリック時のみ一時停止）：
 
 1. agx リポジトリで `./install.sh` を実行し、`agx --help` を確認する。
-2. `agx status` が未ログインなら `agx login` を起動し、`https://gemini.google.com/agent` の DevTools Network から任意のリクエストを "Copy as cURL" するよう案内する。同期後 `agx use -m carbon -e max --feature-mode remy` に固定する。
+2. `agx login` を実行する（macOS/Linux ではローカル Chrome の `.google.com` セッションを自動検出し、期限切れ時の自動更新も有効化。未検出時のみ "Copy as cURL" にフォールバック）。同期後 `agx use -m carbon -e max --feature-mode remy` に固定する。
 3. `~/.gemini/config/mcp_config.json` に `"agx": {"command": "agx", "args": ["mcp-serve"]}` を既存設定を壊さずマージする。
 4. Tailscale 経由のリモート HTTPS MCP も有効化する場合：`agx mcp-http start --daemon --idle-timeout 60` と `agx mcp-http funnel on` を実行し、`agx mcp-http token --ttl 30m` で公開 URL・30 分期限付きトークン・停止コマンド `tailscale funnel off` を出力する。
 ```

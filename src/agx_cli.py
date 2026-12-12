@@ -4236,6 +4236,17 @@ def _stream_http_raw_callback(
     return http_status, body_text, items, timed_out, stderr_text, cancelled
 
 
+def _has_auth_expiry_error(summary: dict[str, Any], http_status: str) -> bool:
+    if http_status in ("401", "403"):
+        return True
+    for err in summary.get("errors") or []:
+        if isinstance(err, dict):
+            c = format_error_code(err)
+            if c in ("1061", "7", "16", "401", "403", "UNAUTHENTICATED", "PERMISSION_DENIED"):
+                return True
+    return False
+
+
 def stream_gemini_turn(
     prompt: str,
     state: dict[str, Any],
@@ -4257,6 +4268,7 @@ def stream_gemini_turn(
     on_frame: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
     on_event: Callable[[str, Any], None] | None = None,
     cancel_event: threading.Event | None = None,
+    _chrome_retried: bool = False,
 ) -> dict[str, Any]:
     """统一、无 stdout 副作用、支持取消与并发的 BG3 流式核心引擎（供 TUI 与 Vertex AI 网关共用）。"""
     turn_t0 = time.monotonic()
@@ -4365,6 +4377,49 @@ def stream_gemini_turn(
             or not items
             or summary_is_failure(summary, http_status=http_status)
         )
+        # 若绑定了本地 Chrome 且遇到 1061 会话轮换过期，自动无感从 Chrome 刷新一次最新 Cookie 并重发
+        if (
+            failed
+            and not cancelled
+            and not timed_out
+            and not _chrome_retried
+            and not allow_unauth
+            and not (summary.get("text") or "").strip()
+            and _has_auth_expiry_error(summary, http_status)
+        ):
+            try:
+                import chrome_cookie as _cc
+
+                refreshed_ok, new_ck, new_st = _cc.try_auto_refresh_from_chrome(local_state)
+                if refreshed_ok and new_ck:
+                    state.update(new_st)
+                    if on_event is not None:
+                        on_event("chrome_cookie_refreshed", True)
+                    return stream_gemini_turn(
+                        prompt,
+                        state,
+                        new_ck,
+                        model=model,
+                        mode_id=mode_id,
+                        effort=effort,
+                        transport=transport,
+                        feature_mode=feature_mode,
+                        routing_variant_id=routing_variant_id,
+                        conversation_id=conversation_id,
+                        parent_request_id=parent_request_id,
+                        parent_response_id=parent_response_id,
+                        dm=dm,
+                        timeout=timeout,
+                        allow_unauth=allow_unauth,
+                        persist_conversation=persist_conversation,
+                        on_frame=on_frame,
+                        on_event=on_event,
+                        cancel_event=cancel_event,
+                        _chrome_retried=True,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+
         return {
             "ok": not failed,
             "http_status": http_status,
@@ -4952,14 +5007,92 @@ def cmd_set_cookie(args: argparse.Namespace) -> int:
 
 
 def cmd_login(args: argparse.Namespace) -> int:
-    """一键从剪贴板（默认交互终端未命中时自动监听，或显式 --wait/--file/--from-stdin）导入 Cookie 并自动同步。"""
+    """一键自动扫描本地 Chrome 登录态（macOS/Linux 默认优先）或从剪贴板/文件导入 Cookie 并自动同步。"""
     pal = get_palette(args)
+    import chrome_cookie as _cc
+
+    if getattr(args, "list_profiles", False):
+        b_name = getattr(args, "browser", None) or "chrome"
+        profs = _cc.discover_browser_profiles(b_name)
+        if not profs:
+            print(pal.warn(f"未在本机找到 {b_name} 浏览器的 Profile 数据目录。"))
+            return 1
+        print(pal.header(f"本机 {b_name} 可用 Profile 列表 ({len(profs)} 个)"))
+        for p in profs:
+            acct = f" ({mask_secret(p['user_name'], bool(args.show_secrets))})" if p["user_name"] else ""
+            print(f"  • {pal.model(p['profile_id']):16s}  {p['display_name']}{acct}")
+        return 0
+
+    has_explicit_manual = bool(
+        args.file
+        or args.from_stdin
+        or args.cookie_text
+        or args.wait
+        or args.wait_new
+        or getattr(args, "clipboard", False)
+    )
+    want_chrome = bool(getattr(args, "chrome", False)) or (
+        not has_explicit_manual and _cc.is_supported_platform()
+    )
+
+    if want_chrome:
+        b_name = getattr(args, "browser", None) or "chrome"
+        prof_arg = getattr(args, "profile", None)
+        try:
+            print(pal.meta(f"正在扫描本机 {b_name} 浏览器的 Google 登录会话 (仅只读 .google.com 白名单键)..."), flush=True)
+            sessions = _cc.scan_chrome_google_sessions(browser=b_name, profile=prof_arg)
+            if not sessions:
+                raise RuntimeError(f"在 {b_name} 中未检测到已登录的 Google 会话 Cookie。")
+
+            for cand in sessions:
+                acct_hint = f" · {mask_secret(cand['user_name'], bool(args.show_secrets))}" if cand["user_name"] else ""
+                print(
+                    pal.meta(
+                        f"发现候选会话: {cand['browser']} / {cand['profile_id']} ({cand['display_name']}{acct_hint}, {cand['key_count']} 个键)，正在验证同步..."
+                    ),
+                    flush=True,
+                )
+                write_secret_file(COOKIE_FILE, cand["cookie_str"] + "\n")
+                state = perform_sync(
+                    allow_unauth=args.allow_unauth,
+                    show_secrets=args.show_secrets,
+                    authuser_override=args.authuser,
+                    palette=pal,
+                )
+                if state.get("logged_in") or args.allow_unauth:
+                    if not getattr(args, "no_auto_refresh", False):
+                        with _state_flock():
+                            disk = load_state() or state
+                            disk["cookie_source"] = {
+                                "mode": "chrome",
+                                "browser": cand["browser"],
+                                "profile_id": cand["profile_id"],
+                                "refreshed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            }
+                            save_state(disk)
+                        print(
+                            pal.ok(
+                                f"已绑定本地 {cand['browser']} ({cand['profile_id']}) 自动无感续期：后续遇到 Cookie 轮换过期将后台自动重连。"
+                            )
+                        )
+                    return 0
+
+            if getattr(args, "chrome", False):
+                print(pal.error("已扫描所有候选 Chrome Profile，但均未处于有效的 Gemini 登录状态。"), file=sys.stderr)
+                return 1
+            print(pal.warn("本地 Chrome 会话未处于有效登录态，自动回退至剪贴板 Copy as cURL 模式...\n"), flush=True)
+        except Exception as exc:  # noqa: BLE001
+            if getattr(args, "chrome", False):
+                print(pal.error(f"扫描本地浏览器 Cookie 失败: {exc}"), file=sys.stderr)
+                return 1
+            print(pal.warn(f"自动扫描本地 Chrome 未命中 ({exc})，已回退至剪贴板捕获模式...\n"), flush=True)
+
     has_explicit_source = bool(args.file or args.from_stdin or args.cookie_text)
     interactive_clipboard = not has_explicit_source and sys.stdin.isatty() and sys.platform == "darwin"
 
     if args.wait or args.wait_new:
         if sys.platform != "darwin":
-            print("--wait 剪贴板监听模式仅支持 macOS；请改用 --from-stdin 或 --file。", file=sys.stderr)
+            print("--wait 剪贴板监听模式仅支持 macOS；请改用 --chrome、--from-stdin 或 --file。", file=sys.stderr)
             return 1
         raw = _wait_for_clipboard_cookie(args.wait_seconds, require_new=bool(args.wait_new))
     elif interactive_clipboard and not args.no_wait:
@@ -4978,6 +5111,11 @@ def cmd_login(args: argparse.Namespace) -> int:
         authuser_override=detected_authuser,
         palette=pal,
     )
+    if state.get("logged_in"):
+        with _state_flock():
+            disk = load_state() or state
+            disk["cookie_source"] = {"mode": "manual", "refreshed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            save_state(disk)
     if not state.get("logged_in") and not args.allow_unauth:
         print(
             "警告: 已保存 Cookie，但服务端判定当前会话未登录或已过期。"
@@ -5247,6 +5385,16 @@ def cmd_chat(args: argparse.Namespace) -> int:
 
     cookie_str = load_cookie()
     state = load_state()
+    if (not cookie_str or not state.get("logged_in")) and not args.allow_unauth and sys.stdin.isatty():
+        try:
+            import chrome_cookie as _cc
+
+            ok_boot, boot_ck, boot_st = _cc.bootstrap_chrome_login(palette=pal, quiet=is_structured_out)
+            if ok_boot:
+                cookie_str, state = boot_ck, boot_st
+        except Exception:  # noqa: BLE001
+            pass
+
     if args.auto_sync or not state.get("synced_at"):
         state = perform_sync(allow_unauth=args.allow_unauth, palette=pal, quiet=is_structured_out)
         if not is_structured_out:
@@ -5254,7 +5402,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
 
     if not state.get("logged_in") and not args.allow_unauth:
         print(
-            "当前状态为未登录。请先运行 `agx login` 导入 Cookie 并同步，"
+            "当前状态为未登录。请先运行 `agx login` 自动连接本机 Chrome（或从剪贴板导入），"
             "或传入 --allow-unauth 仅做协议层探活。",
             file=sys.stderr,
         )
@@ -5395,6 +5543,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
         return 0 if payload["ok"] else 1
 
     cur_prompt = prompt
+    chrome_turn_retried = False
     while True:
         result_out: dict[str, Any] = {}
         if transport == "http":
@@ -5402,6 +5551,25 @@ def cmd_chat(args: argparse.Namespace) -> int:
         else:
             rc = chat_webchannel_mode(cur_prompt, args, state, cookie_str, result_out=result_out)
         summary = result_out.get("summary") if isinstance(result_out, dict) else None
+        if (
+            rc != 0
+            and not chrome_turn_retried
+            and not args.allow_unauth
+            and isinstance(summary, dict)
+            and _has_auth_expiry_error(summary, "")
+        ):
+            try:
+                import chrome_cookie as _cc
+
+                ref_ok, new_ck, new_st = _cc.try_auto_refresh_from_chrome(state)
+                if ref_ok and new_ck:
+                    chrome_turn_retried = True
+                    cookie_str = new_ck
+                    state.update(new_st)
+                    print(pal.ok("[自动续期] 已从本机 Chrome 刷新最新会话 Cookie，正在自动重试..."), flush=True)
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
         if rc != 0 or not isinstance(summary, dict) or not sys.stdin.isatty() or getattr(args, "raw", False):
             return rc
         prompts = summary.get("interactive_prompts") or []
@@ -6582,8 +6750,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=False)
 
-    p_login = sub.add_parser("login", help="一键读取剪贴板 Cookie/cURL 并自动同步登录配置")
+    p_login = sub.add_parser("login", help="自动扫描本机 Chrome 登录态直连（含过期自动续期），或从剪贴板/文件导入 Cookie")
     p_login.add_argument("cookie_text", nargs="?", help="可选：直接粘贴的 Cookie 或 cURL 文本")
+    p_login.add_argument("--chrome", action="store_true", help="强制从本机 Chrome/Chromium 浏览器自动提取登录态（macOS/Linux 默认优先）")
+    p_login.add_argument("--browser", choices=("chrome", "canary", "chromium", "brave", "edge", "arc"), default="chrome", help="指定要扫描的 Chromium 内核浏览器（默认 chrome）")
+    p_login.add_argument("--profile", default=None, help="指定浏览器 Profile 名称或邮箱（如 'Default' 或 'Profile 1'，默认自动优选已登录 Profile）")
+    p_login.add_argument("--list-profiles", action="store_true", help="只读列出本机检测到的浏览器 Profile 列表")
+    p_login.add_argument("--no-auto-refresh", action="store_true", help="禁用后续遇到 1061 过期时从本地 Chrome 后台自动续期")
+    p_login.add_argument("--clipboard", action="store_true", help="跳过浏览器数据库扫描，改用剪贴板 Copy as cURL 导入")
     p_login.add_argument("--file", help="从指定文件读取 Cookie / Copy as cURL / cookies.txt")
     p_login.add_argument("--from-stdin", action="store_true", help="从标准输入读取多行内容")
     p_login.add_argument("--wait", action="store_true", help="监听剪贴板直到捕获有效 Google Cookie/cURL")

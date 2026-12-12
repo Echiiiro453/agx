@@ -21,10 +21,10 @@
 > **AI 一键全自动配置** — 复制下方整段提示词发给 **Antigravity、Claude Code、Cursor 或 Codex**，一次确认即可自动完成安装、登录、挂载 MCP 与 Tailscale 公网接入：
 
 ```text
-请帮我在本机一键配置 agx 以实现 Antigravity / Gemini 额度翻倍（除需我在浏览器复制一次 cURL 或点击一次 Tailscale 授权链接外全程自动完成）：
+请帮我在本机一键配置 agx 以实现 Antigravity / Gemini 额度翻倍（除首次可能需在 macOS 钥匙串弹窗点允许或点击 Tailscale 授权链接外，全程自动完成）：
 
 1. 在 agx 仓库根目录运行 `./install.sh`，并验证 `agx --help` 可用。
-2. 若 `agx status` 未登录，运行 `agx login` 监听剪贴板，提示我打开已登录的 `https://gemini.google.com/agent` -> F12 Network -> 右键任意请求选择 "Copy as cURL"；同步后执行 `agx use -m carbon -e max --feature-mode remy`。
+2. 直接运行 `agx login` 自动扫描本机 Chrome 的 `.google.com` 登录态并开启过期后台无感续期（仅在未安装 Chrome 或 Windows 下回退剪贴板 "Copy as cURL"）；随后执行 `agx use -m carbon -e max --feature-mode remy`。
 3. 将 `"agx": {"command": "agx", "args": ["mcp-serve"]}` 安全合并写入 `~/.gemini/config/mcp_config.json`（保留我原有的其他 MCP 配置）。
 4. 如需同时开启 Tailscale 公网 HTTPS MCP：运行 `agx mcp-http start --daemon --idle-timeout 60` 与 `agx mcp-http funnel on`（若输出 Tailscale 授权链接请发我点击后重跑），执行 `agx mcp-http token --ttl 30m` 输出公网接入地址、30 分钟限时令牌及关闭命令 `tailscale funnel off`。
 ```
@@ -58,7 +58,7 @@
 <img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Tailscale Funnel 公网加固 HTTPS MCP（4 行命令）**
 
 ```bash
-./install.sh && agx login && agx use -m carbon -e max --feature-mode remy
+./install.sh && agx login && agx use -m carbon -e max --feature-mode remy  # 自动扫描本地 Chrome 直连 + 过期自动续期
 agx mcp-http start --daemon --idle-timeout 60   # 监听 127.0.0.1:18088 (与现有 :8080 Caddy 零冲突)
 agx mcp-http funnel on                          # 仅将 /<192位隐藏路径> 挂载至 HTTPS 443 h2 无缓冲流
 agx mcp-http token --ttl 30m                    # 签发 30 分钟自动失效令牌 (联调结束关闭: tailscale funnel off)

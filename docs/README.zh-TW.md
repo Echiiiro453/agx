@@ -24,7 +24,7 @@
 請幫我在本機一鍵設定 agx 以實現 Antigravity / Gemini 額度翻倍（除需我在瀏覽器複製一次 cURL 或點擊一次 Tailscale 授權連結外全程自動完成）：
 
 1. 在 agx 儲存庫根目錄執行 `./install.sh`，並驗證 `agx --help` 可用。
-2. 若 `agx status` 未登入，執行 `agx login` 監聽剪貼簿，提示我開啟已登入的 `https://gemini.google.com/agent` -> F12 Network -> 右鍵任一請求選擇 "Copy as cURL"；同步後執行 `agx use -m carbon -e max --feature-mode remy`。
+2. 直接執行 `agx login` 自動掃描本機 Chrome 的 `.google.com` 登入態並開啟過期無感續期（僅在未安裝 Chrome 或 Windows 下回退剪貼簿 "Copy as cURL"）；隨後執行 `agx use -m carbon -e max --feature-mode remy`。
 3. 將 `"agx": {"command": "agx", "args": ["mcp-serve"]}` 安全合併寫入 `~/.gemini/config/mcp_config.json`（保留原有的其他 MCP 設定）。
 4. 如需同時開啟 Tailscale 公網 HTTPS MCP：執行 `agx mcp-http start --daemon --idle-timeout 60` 與 `agx mcp-http funnel on`，再用 `agx mcp-http token --ttl 30m` 輸出公網位址、30 分鐘限時權杖與關閉指令 `tailscale funnel off`。
 ```

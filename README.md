@@ -21,10 +21,10 @@
 > **1-Click AI Setup** — Copy and paste this prompt into **Antigravity, Claude Code, Cursor, or Codex** to install, login, mount the MCP server, and set up Tailscale HTTPS automatically:
 
 ```text
-Install and configure agx on my machine so I can 2x my Antigravity / Gemini quota. Pause only when I need to copy a browser cURL once or click a Tailscale link:
+Install and configure agx on my machine so I can 2x my Antigravity / Gemini quota. Pause only if macOS Keychain prompts for permission, if I need to paste a fallback browser cURL, or click a Tailscale link:
 
 1. Run `./install.sh` in the agx repo and verify `agx --help`.
-2. If `agx status` is unauthenticated, run `agx login` and ask me to copy any request ("Copy as cURL") from `https://gemini.google.com/agent` DevTools Network. Then lock `agx use -m carbon -e max --feature-mode remy`.
+2. Run `agx login` — on macOS/Linux it automatically scans my local Chrome `.google.com` session and enables seamless auto-renewal on cookie rotation (falls back to clipboard "Copy as cURL" only if needed). Lock defaults via `agx use -m carbon -e max --feature-mode remy`.
 3. Register `"agx": {"command": "agx", "args": ["mcp-serve"]}` into `~/.gemini/config/mcp_config.json` (merge safely without overwriting my existing MCP servers).
 4. If I also need remote HTTPS MCP access via Tailscale: run `agx mcp-http start --daemon --idle-timeout 60`, run `agx mcp-http funnel on` (show me any Tailscale auth URL if prompted), mint a test token with `agx mcp-http token --ttl 30m`, and print the URL + `tailscale funnel off` teardown command.
 ```
@@ -58,7 +58,7 @@ For deep architecture analysis, second-opinion code reviews, or long research ta
 <img src="assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Public HTTPS MCP via Tailscale Funnel (4 Commands)**
 
 ```bash
-./install.sh && agx login && agx use -m carbon -e max --feature-mode remy
+./install.sh && agx login && agx use -m carbon -e max --feature-mode remy  # Auto-connects local Chrome + auto-renews!
 agx mcp-http start --daemon --idle-timeout 60   # Local 127.0.0.1:18088 (no conflict with :8080 Caddy)
 agx mcp-http funnel on                          # Mounts /<192-bit-secret> over HTTPS 443 h2
 agx mcp-http token --ttl 30m                    # Issues 30m self-expiring Bearer token (off: tailscale funnel off)

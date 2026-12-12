@@ -24,7 +24,7 @@
 Antigravity / Gemini 쿼터를 2배로 활용할 수 있도록 내 컴퓨터에 agx를 자동 설정해 주세요(브라우저 cURL 복사 및 Tailscale 승인 링크 클릭 시에만 일시 중지):
 
 1. agx 저장소에서 `./install.sh`를 실행하고 `agx --help`를 확인합니다.
-2. `agx status`가 미로그인이면 `agx login`을 실행하고 `https://gemini.google.com/agent` DevTools Network에서 아무 요청이나 "Copy as cURL"하도록 안내합니다. 동기화 후 `agx use -m carbon -e max --feature-mode remy`로 고정합니다.
+2. `agx login`을 실행합니다(macOS/Linux에서는 로컬 Chrome의 `.google.com` 로그인 세션을 자동 감지하고 만료 시 자동 갱신을 활성화하며, 필요한 경우에만 "Copy as cURL"로 폴백). 동기화 후 `agx use -m carbon -e max --feature-mode remy`로 고정합니다.
 3. `~/.gemini/config/mcp_config.json`에 `"agx": {"command": "agx", "args": ["mcp-serve"]}`를 기존 MCP 설정을 유지한 채 병합합니다.
 4. Tailscale 원격 HTTPS MCP도 필요하면 `agx mcp-http start --daemon --idle-timeout 60` 및 `agx mcp-http funnel on`을 실행하고, `agx mcp-http token --ttl 30m`으로 공인 URL, 30분 단기 토큰, 종료 명령 `tailscale funnel off`를 출력합니다.
 ```

@@ -3447,17 +3447,29 @@ class GeminiTuiApp:
 
 
 def run_tui(args: argparse.Namespace) -> int:
-    """加载会话态并启动全屏交互 TUI。"""
+    """加载会话态并启动全屏交互 TUI（首次未登录时自动尝试连接本机 Chrome 会话）。"""
     pal = ga.get_palette(args)
     cookie_str = ga.load_cookie()
     state = ga.load_state()
+    if (not cookie_str or not state.get("logged_in")) and not getattr(args, "allow_unauth", False) and sys.stdin.isatty():
+        try:
+            import chrome_cookie as _cc
+
+            ok_boot, boot_ck, boot_st = _cc.bootstrap_chrome_login(palette=pal, quiet=False)
+            if ok_boot:
+                cookie_str, state = boot_ck, boot_st
+                print("")
+        except Exception:  # noqa: BLE001
+            pass
+
     if getattr(args, "auto_sync", False) or not state.get("synced_at"):
-        state = ga.perform_sync(allow_unauth=bool(getattr(args, "allow_unauth", False)), palette=pal)
-        print("")
+        if cookie_str or getattr(args, "allow_unauth", False):
+            state = ga.perform_sync(allow_unauth=bool(getattr(args, "allow_unauth", False)), palette=pal)
+            print("")
 
     if not state.get("logged_in") and not getattr(args, "allow_unauth", False):
         print(
-            "当前状态为未登录。请先运行 `agx login` 导入 Cookie 并同步，"
+            "当前状态为未登录。请运行 `agx login` 自动扫描本机 Chrome 登录态（或复制浏览器 cURL 导入），"
             "或传入 --allow-unauth 仅做协议层探活。",
             file=sys.stderr,
         )

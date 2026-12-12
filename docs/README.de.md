@@ -24,7 +24,7 @@
 Installiere und konfiguriere agx auf meinem System, um mein Antigravity- / Gemini-Kontingent zu verdoppeln (pausiere nur, wenn ich einen Browser-cURL kopieren oder einen Tailscale-Link anklicken muss):
 
 1. Führe `./install.sh` im agx-Repository aus und prüfe `agx --help`.
-2. Falls `agx status` nicht eingeloggt ist, starte `agx login` und bitte mich um "Copy as cURL" in `https://gemini.google.com/agent` (DevTools Network). Setze danach `agx use -m carbon -e max --feature-mode remy`.
+2. Führe `agx login` aus (erkennt unter macOS/Linux automatisch die lokale Chrome-`.google.com`-Sitzung inkl. Auto-Refresh und nutzt "Copy as cURL" nur als Fallback). Setze danach `agx use -m carbon -e max --feature-mode remy`.
 3. Trage `"agx": {"command": "agx", "args": ["mcp-serve"]}` sicher in `~/.gemini/config/mcp_config.json` ein, ohne bestehende MCP-Server zu überschreiben.
 4. Optional für Remote-HTTPS-MCP via Tailscale: starte `agx mcp-http start --daemon --idle-timeout 60` und `agx mcp-http funnel on`, erstelle ein Token per `agx mcp-http token --ttl 30m` und gib die URL samt `tailscale funnel off` aus.
 ```

@@ -1,0 +1,27 @@
+# Credentials & runtime session state (NEVER commit)
+cookie.txt
+cookie.txt.*
+*.cookie
+session_state.json
+session_state.json.*
+.session_state.lock
+session.env
+gateway_config.json
+gateway.env
+gateway.pid
+gateway.log
+.repl_history
+mcp_tasks/
+gemini-export-*.md
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+*.swp
+*.bak*
+*.tmp*

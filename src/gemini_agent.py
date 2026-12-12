@@ -5559,6 +5559,7 @@ KNOWN_SUBCOMMANDS = frozenset({
     "list",
     "resume",
     "mcp-serve",
+    "mcp-http",
     "_mcp-worker",
     "repl",
     "tui",
@@ -6702,12 +6703,30 @@ def build_parser() -> argparse.ArgumentParser:
     _add_color_option(p_list)
     p_list.set_defaults(func=cmd_list)
 
-    def _cmd_mcp_serve(_args: argparse.Namespace) -> int:
+    def _cmd_mcp_serve(args: argparse.Namespace) -> int:
+        if getattr(args, "http", False):
+            import mcp_http
+
+            cfg, _ = mcp_http.ensure_mcp_http_config(
+                host=args.host,
+                port=args.port,
+                read_only=True if args.read_only else None,
+                allow_query_token=True if args.allow_query_token else None,
+                idle_timeout_minutes=args.idle_timeout,
+            )
+            return mcp_http.run_foreground_server(cfg, write_pid=True, quiet=False, pal=get_palette(args))
         import mcp_server
 
         return mcp_server.serve_stdio()
 
-    p_mcp = sub.add_parser("mcp-serve", help="启动标准 Stdio JSON-RPC 2.0 MCP Server")
+    p_mcp = sub.add_parser("mcp-serve", help="启动标准 MCP Server（默认本地 Stdio；加 --http 启动加固型远程 HTTP/SSE 网关）")
+    p_mcp.add_argument("--http", action="store_true", help="切换为加固型远程 Streamable HTTP + SSE 模式")
+    p_mcp.add_argument("--host", default=None, help="配合 --http 指定监听地址（默认 127.0.0.1）")
+    p_mcp.add_argument("--port", type=int, default=None, help="配合 --http 指定监听端口（默认 18088）")
+    p_mcp.add_argument("--read-only", action="store_true", help="配合 --http 强制只暴露只读 MCP 工具")
+    p_mcp.add_argument("--allow-query-token", action="store_true", help="配合 --http 允许短期子令牌走 ?token=")
+    p_mcp.add_argument("--idle-timeout", type=int, default=None, help="配合 --http 空闲自动熔断关停分钟数")
+    _add_color_option(p_mcp)
     p_mcp.set_defaults(func=_cmd_mcp_serve)
 
     def _cmd_mcp_worker(args: argparse.Namespace) -> int:
@@ -6719,6 +6738,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_worker.add_argument("task_id")
     p_worker.add_argument("worker_token")
     p_worker.set_defaults(func=_cmd_mcp_worker)
+
+    try:
+        import mcp_http
+
+        mcp_http.register_mcp_http_subparser(sub, _add_color_option)
+    except ImportError:
+        pass
 
     try:
         import vertex_gateway

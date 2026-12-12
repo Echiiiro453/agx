@@ -27,6 +27,7 @@ MODULES = (
     "__main__.py",
     "gemini_agent.py",
     "interactive_support.py",
+    "mcp_http.py",
     "mcp_server.py",
     "tui_app.py",
     "vertex_gateway.py",

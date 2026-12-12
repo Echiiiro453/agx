@@ -967,6 +967,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
 ]
 
+READONLY_TOOL_NAMES: frozenset[str] = frozenset({
+    "gagent_auth_status",
+    "gagent_conversations_list",
+    "gagent_conversation_read",
+    "gagent_task_status",
+})
+
 _TOOL_HANDLERS = {
     "gagent_auth_status": _tool_auth_status,
     "gagent_conversations_list": _tool_conversations_list,
@@ -984,7 +991,7 @@ def _emit_jsonrpc(payload: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def _handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
+def _handle_jsonrpc_message(msg: dict[str, Any], *, readonly: bool = False) -> dict[str, Any] | None:
     msg_id = msg.get("id")
     method = str(msg.get("method") or "")
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
@@ -996,6 +1003,7 @@ def _handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
     if method == "initialize":
         client_ver = str(params.get("protocolVersion") or "").strip()
         chosen_ver = client_ver if client_ver in SUPPORTED_PROTOCOL_VERSIONS else SUPPORTED_PROTOCOL_VERSIONS[0]
+        mode_note = "（当前会话受限于 readonly 只读安全策略）" if readonly else ""
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
@@ -1004,7 +1012,7 @@ def _handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "通过 gagent MCP 调用本机已登录的 Gemini 网页版 Agent/云端容器。"
+                    f"通过 gagent MCP 调用本机已登录的 Gemini 网页版 Agent/云端容器{mode_note}。"
                     "长任务请用 gagent_task_start + gagent_task_status 异步轮询；"
                     "若状态返回 needs_approval（154 操作确认卡），必须先向用户展示风险与命令原文并取得同意后再调 gagent_task_reply(user_confirmed=true)。"
                 ),
@@ -1015,7 +1023,12 @@ def _handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
 
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOL_DEFINITIONS}}
+        visible_tools = (
+            [t for t in TOOL_DEFINITIONS if t["name"] in READONLY_TOOL_NAMES]
+            if readonly
+            else TOOL_DEFINITIONS
+        )
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": visible_tools}}
 
     if method == "tools/call":
         tool_name = str(params.get("name") or "")
@@ -1029,6 +1042,18 @@ def _handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
                 "result": {
                     "isError": True,
                     "content": [{"type": "text", "text": "参数错误: arguments 必须是 JSON 对象。"}],
+                },
+            }
+        if readonly and tool_name not in READONLY_TOOL_NAMES:
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "isError": True,
+                    "content": [{
+                        "type": "text",
+                        "text": f"安全策略拦截: 当前令牌或远程网关处于只读模式 (readonly)，禁止调用写操作工具 `{tool_name}`。",
+                    }],
                 },
             }
         handler = _TOOL_HANDLERS.get(tool_name)

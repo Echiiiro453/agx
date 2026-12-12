@@ -9,7 +9,7 @@
 - **免传 ID 的网页历史会话选择器与分享短链解析**：执行 `gagent resume`（或 TUI 内 `/resume`）直接拉取账号下全部网页历史聊天列表，支持 `↑/↓` 滚选、实时打字过滤与分页加载更多；支持直接传入 `c_xxx`、网页会话 URL 或 `https://share.gemini.google/...` 分享短链定位并回放上下文。
 - **完整兼容网页版交互选择卡片**：原生解析并渲染 `151` 多题单选/多选澄清问卷（含"其他"自定义输入，提交文本与网页端逐字节一致）、`154` 沙盒操作确认卡（强制人工确认，绝不静默代签）与 `<ElicitationsGroup>/<FollowUp>` 推荐追问选项。
 - **标准 Google Cloud Vertex AI 兼容 HTTP/SSE 网关**：一键在本地 `127.0.0.1:18080` 暴露标准 Vertex AI 与 Gemini Developer API 端点，官方 Python `google-genai` / Node.js `@google/genai` SDK 无需改代码即可直连流式调用。
-- **内置 Stdio MCP Server 与脱离进程后台任务引擎**：`gagent mcp-serve` 暴露 7 个标准 JSON-RPC 2.0 MCP 工具，后台任务采用 `start_new_session=True` 独立进程组与 `0600` 排他锁持久化账本，完美兼容短命按需调用器与长驻 MCP 客户端。
+- **内置双模 MCP Server（本地 Stdio + 加固型公网远程 Streamable HTTP / SSE）**：`gagent mcp-serve` 支持本地 Stdio 调用，同时新增 `gagent mcp-http` 远程网关（完美穿透 Tailscale Funnel HTTPS 443 `h2` 与 Caddy 无缓冲分块流），内置 192-bit 隐藏能力路径、HMAC-SHA256 限时/限权/限 IP 子令牌、Fail2Ban 自动封禁、Origin 跨站隔离与空闲自动熔断关停等 8 层纵深防御。
 
 **快速安装与单文件直接运行**
 
@@ -163,6 +163,44 @@ for chunk in client.models.generate_content_stream(
 MCP 安全边界契约：
 - 云端沙盒弹出 `154` 高危操作确认卡片时，任务状态强制停在 `needs_approval`，必须向终端用户展示完整警告与命令详情并取得明确同意后，显式传入 `user_confirmed: true` 方可提交。
 - MCP 层严格不解析、不自动展开提示词中的 `@file` 本地路径，防止远端网页内容通过间接提示词注入诱导读取本地文件外传。
+
+**加固型公网远程 HTTP / SSE MCP 网关（兼容 Tailscale Funnel HTTPS 443 `h2` 与 Caddy）**
+
+当需要让云端沙盒或远程 Agent 反向连接本机 MCP 服务时，`gagent mcp-http` 提供零外部依赖的双协议远程网关（同时支持现代 **Streamable HTTP `2025-06-18`** `POST/GET/DELETE /<path_secret>/mcp` 与经典 **HTTP+SSE `2024-11-05`** `GET /<path_secret>/sse` + `POST /<path_secret>/messages`，全部开启 `X-Accel-Buffering: no` 无缓冲分块流与 15s SSE 心跳保活）。
+
+8 层零信任公网防护机制（防止被公网扫描器发现、爆破或越权连接）：
+1. **192-bit 隐藏能力路径前缀**：根路径 `/`、`/mcp`、`/sse`、`/health` 对未命中 `/<path_secret>/...` 的请求一律静默返回零特征空体 `404`（抹除 `Server` 版本头，免疫 Certificate Transparency 日志全网扫描器指纹探测）。
+2. **256-bit 主密钥 + 无状态 HMAC-SHA256 限时/限权/限 IP 子令牌（`gmt1.<payload>.<sig>`）**：给云端联调时无需交出永久主密钥，一键签发如 30 分钟后自动作废、绑定 `readonly` 只读范围或绑定云端出口 CIDR 的短命子令牌，且支持按 `JTI` 单点即时吊销或一键轮换种子全量作废。
+3. **永久密钥禁上 URL 铁律**：默认仅允许 `Authorization: Bearer` / `X-MCP-Key` 请求头；即使显式开启 `--allow-query-token` 兼容受限客户端，`?token=` 在架构层也**强制只接受带过期时间的短期子令牌 `gmt1.`，严禁传入永久主密钥 `gmk_`**。
+4. **内置 Fail2Ban 滑动窗口封禁**：仅采信本机回环反代（Tailscale Funnel / 本地 Caddy）透传的首跳客户端 IP；5 分钟内累计 5 次路径探测错误或无效令牌，自动封禁该 IP 15 分钟。
+5. **严格 Host 与浏览器 Origin 隔离**：仅放行回环地址、本机自身的 `*.ts.net` MagicDNS 域名及显式白名单 Host；默认拦截全部携带 `Origin` 头的浏览器跨站请求，阻断 DNS Rebinding 与 CSRF。
+6. **体积与连接配额**：单连接读超时 `15s`、请求体硬上限 `512 KB`、最大活跃会话 `64`、最大并发 SSE 流 `16`。
+7. **会话令牌强绑定与最小权限沙盒**：`Mcp-Session-Id` 强绑定创建时的令牌指纹防跨令牌劫持；`readonly` 令牌在协议层物理隐藏并拦截一切写工具；全网关**零本机任意 Shell 执行通道**。
+8. **空闲自动熔断关停 + `0600` 审计日志**：默认连续 60 分钟无合法认证请求自动优雅停止监听，防止联调结束后忘记关停长期裸露；所有安全事件脱敏记录至 `~/.config/gagent/mcp_http_audit.log`（`0600`）。
+
+快速启停与 Tailscale Funnel / 本地 `127.0.0.1:8080` Caddy 无冲突挂载：
+
+```bash
+# 1. 初始化并后台启动加固型远程 MCP 网关（默认监听 127.0.0.1:18088，与现有 127.0.0.1:8080 Caddy 零冲突）
+gagent mcp-http start --daemon --idle-timeout 60
+
+# 2. 签发一个发给云端使用的 30 分钟自动过期子令牌（可选 --scope readonly 或 --cidr 绑定云端出口 IP）
+gagent mcp-http token --ttl 30m
+gagent mcp-http token --ttl 15m --scope readonly
+
+# 3. 方式 A（推荐，免改现有 8080 Caddy 配置）：通过 Tailscale Funnel 路径分流挂载到公网 HTTPS 443
+gagent mcp-http funnel cmd     # 查看精确挂载命令
+gagent mcp-http funnel on      # 将 /<path_secret> 挂载至 127.0.0.1:18088（根路径 / 仍可留给 127.0.0.1:8080）
+
+# 3. 方式 B（统一走现有 127.0.0.1:8080 Caddy 反代）：输出无缓冲 flush_interval -1 Caddyfile 配置块
+gagent mcp-http caddy-snippet
+
+# 4. 联调结束后随时关停公网暴露、吊销令牌或轮换密钥与隐藏路径
+gagent mcp-http funnel off --all
+gagent mcp-http stop
+gagent mcp-http rotate --rotate-path
+gagent mcp-http audit --tail 20
+```
 
 **配置目录与安全隐私规范**
 

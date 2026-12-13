@@ -6024,6 +6024,7 @@ KNOWN_SUBCOMMANDS = frozenset({
     "connect",
     "launch",
     "wrap",
+    "mcp-agent",
 })
 
 
@@ -7239,6 +7240,13 @@ def build_parser() -> argparse.ArgumentParser:
         import model_bridge
 
         model_bridge.register_bridge_subparsers(sub, _add_color_option)
+    except ImportError:
+        pass
+
+    try:
+        import mcp_relay_agent
+
+        mcp_relay_agent.register_mcp_agent_subparser(sub, _add_color_option)
     except ImportError:
         pass
 

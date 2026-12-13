@@ -67,6 +67,7 @@ agx mcp-http token --ttl 30m                    # 30 分自動失効トークン
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model` モデルセレクタ統合・TUI・CLI**
 
 ```bash
+agx mcp-agent install                            # `gemini-mcp` メイン Agent 転送プラグイン導入 (`/agents` 選択・`/gemini-mcp carbon|neon|hydrogen` で MCP 内モデル切替)
 agx gateway start --daemon                       # 127.0.0.1:18080 3プロトコル互換ゲートウェイ (OpenAI /v1・Anthropic /v1/messages・Vertex + ツール呼出合成)
 agx connect --show-secrets                       # Cursor / Cherry Studio / Cline 用モデルピッカー設定 (opencode/codex --write 対応)
 agx launch claude                                # 既存設定を汚さず Claude Code / `agx launch agy` の `/model` を agx 経由で起動

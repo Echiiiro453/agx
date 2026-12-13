@@ -25,7 +25,7 @@ Install and configure agx on my machine so I can 2x my Antigravity / Gemini quot
 
 1. Run `./install.sh` in the agx repo and verify `agx --help`.
 2. Run `agx login` — on macOS/Linux it automatically scans my local Chrome `.google.com` session and enables seamless auto-renewal on cookie rotation (falls back to clipboard "Copy as cURL" only if needed). Lock defaults via `agx use -m carbon -e max --feature-mode remy`.
-3. Register `"agx": {"command": "agx", "args": ["mcp-serve"]}` into `~/.gemini/config/mcp_config.json` (merge safely without overwriting my existing MCP servers).
+3. Run `agx mcp-agent install` to install the `agx-relay` plugin (`gemini-mcp` primary forwarder in `/agents` + `/gemini-mcp` live in-MCP model switcher) and register `"agx": {"command": "agx", "args": ["mcp-serve"]}` into `~/.gemini/config/mcp_config.json` safely.
 4. If I also need remote HTTPS MCP access via Tailscale: run `agx mcp-http start --daemon --idle-timeout 60`, run `agx mcp-http funnel on` (show me any Tailscale auth URL if prompted), mint a test token with `agx mcp-http token --ttl 30m`, and print the URL + `tailscale funnel off` teardown command.
 ```
 
@@ -35,9 +35,22 @@ Install and configure agx on my machine so I can 2x my Antigravity / Gemini quot
 
 Your Google account has **two separate quota pools**: your IDE/CLI quota (Antigravity / API) and your **Gemini Web Agent sandbox (`gemini.google.com/agent`)**. `agx` turns the Web Agent pool into a local & remote MCP server (`4 Carbon`, `effort=max`) so Antigravity can offload heavy architecture, deep research, and code audits to lightweight subagents without burning your primary quota.
 
-<img src="assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Use in Antigravity (MCP + Subagent in 2 Steps)**
+<img src="assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Use in Antigravity &amp; Claude Code (`gemini-mcp` Primary Forwarder + Subagent)**
 
-1. **Mount MCP** in `~/.gemini/config/mcp_config.json`:
+1. **1-Command Primary Forwarder (`agx mcp-agent install`)** — Turns your host Main Agent (set `/model` to lightweight `Hydrogen` / `Haiku`) into a zero-quota-burn local forwarder while all conversation context &amp; reasoning live in Gemini Web MCP (with live in-MCP model switching!):
+
+```bash
+agx mcp-agent install                            # Installs `gemini-mcp*` into `/agents` + `/gemini-mcp` command + PreInvocation hook
+agy --agent gemini-mcp                           # Or pick `gemini-mcp` / `gemini-mcp-carbon` / `gemini-mcp-neon` in `/agents`
+```
+
+Inside any chat, control the Gemini MCP brain &amp; switch models on the fly without losing remote `c_xxx` context:
+- `/gemini-mcp on carbon max` — Lock full-conversation MCP forwarding (`4 Carbon · Deep Think`)
+- `/gemini-mcp models` — List selectable models inside Gemini MCP (`carbon`, `neon`, `hydrogen`, `auto`) &amp; bound session
+- `/gemini-mcp neon max` / `/gemini-mcp hydrogen` — Hot-switch the MCP model mid-chat while keeping continuous context
+- `/gemini-mcp off` — Exit MCP forwarding and return to the host model
+
+2. **Or Mount Raw MCP + Delegate via Subagent** (`~/.gemini/config/mcp_config.json`):
 
 ```json
 {
@@ -47,7 +60,7 @@ Your Google account has **two separate quota pools**: your IDE/CLI quota (Antigr
 }
 ```
 
-2. **Delegate via Subagent** — Paste into Antigravity chat (or save to `.agents/rules/agx-offload.md`):
+3. **Subagent Offload Rule** — Paste into Antigravity chat (or save to `.agents/rules/agx-offload.md`):
 
 ```markdown
 For deep architecture analysis, second-opinion code reviews, or long research tasks:

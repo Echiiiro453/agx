@@ -67,6 +67,7 @@ agx mcp-http token --ttl 30m                    # 簽發 30 分鐘自動失效�
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **直接進入 `/model` 模型選擇器、終端機 TUI 與安全防線**
 
 ```bash
+agx mcp-agent install                            # 安裝 `gemini-mcp` 主 Agent 透明轉發插件 (`/agents` 選擇或 `/gemini-mcp carbon|neon|hydrogen` 熱切 MCP 模型)
 agx gateway start --daemon                       # 本機 127.0.0.1:18080 三協議閘道 (OpenAI /v1 + Anthropic /v1/messages + Vertex + 雙向工具呼叫)
 agx connect --show-secrets                       # 輸出 Cursor / Cherry Studio / Cline 模型選擇器參數 (支援 opencode/codex --write)
 agx launch claude                                # 零污染隔離啟動 Claude Code / `agx launch agy` 單會話接管 `/model`

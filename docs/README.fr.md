@@ -67,6 +67,7 @@ agx mcp-http token --ttl 30m                    # Jeton auto-expirable 30m (coup
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **Sélecteur `/model`, TUI, CLI &amp; Sécurité Zero-Trust**
 
 ```bash
+agx mcp-agent install                            # Installe l'agent relais `gemini-mcp` dans `/agents` et `/gemini-mcp` avec changement de modèle interne MCP
 agx gateway start --daemon                       # Passerelle locale 127.0.0.1:18080 (OpenAI /v1 + Anthropic /v1/messages + Vertex + Tool Calling)
 agx connect --show-secrets                       # Configurer le sélecteur de modèles dans Cursor / Cherry Studio / OpenCode / Codex
 agx launch claude                                # Session isolée Claude Code / `agx launch agy` avec `/model` routé vers agx

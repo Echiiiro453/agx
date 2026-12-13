@@ -25,7 +25,7 @@
 
 1. 在 agx 仓库根目录运行 `./install.sh`，并验证 `agx --help` 可用。
 2. 直接运行 `agx login` 自动扫描本机 Chrome 的 `.google.com` 登录态并开启过期后台无感续期（仅在未安装 Chrome 或 Windows 下回退剪贴板 "Copy as cURL"）；随后执行 `agx use -m carbon -e max --feature-mode remy`。
-3. 将 `"agx": {"command": "agx", "args": ["mcp-serve"]}` 安全合并写入 `~/.gemini/config/mcp_config.json`（保留我原有的其他 MCP 配置）。
+3. 运行 `agx mcp-agent install` 一键安装 `agx-relay` 插件（在 `/agents` 注册 `gemini-mcp` 主 Agent 透明转发器与 `/gemini-mcp` 会话内 MCP 选模型命令），并将 `"agx": {"command": "agx", "args": ["mcp-serve"]}` 安全合并写入 `~/.gemini/config/mcp_config.json`。
 4. 如需同时开启 Tailscale 公网 HTTPS MCP：运行 `agx mcp-http start --daemon --idle-timeout 60` 与 `agx mcp-http funnel on`（若输出 Tailscale 授权链接请发我点击后重跑），执行 `agx mcp-http token --ttl 30m` 输出公网接入地址、30 分钟限时令牌及关闭命令 `tailscale funnel off`。
 ```
 
@@ -35,9 +35,22 @@
 
 同一个 Google 账号拥有**两套完全独立的配额池**：IDE/CLI 配额（Antigravity / API）与 **Gemini 网页版云端沙盒（`gemini.google.com/agent`）**。`agx` 把网页版 `4 Carbon (effort=max)` 封装为标准 MCP 工具，让 Antigravity 通过轻量 `flash` 子代理把重度架构推演、代码审计与长耗时调研卸载到网页端并行执行，主会话高阶配额消耗直降一半以上。
 
-<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **在 Antigravity 中挂载 MCP 并创建 Subagent（2 步到位）**
+<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **在 Antigravity / Claude Code 中开启 `gemini-mcp` 主 Agent 透明转发（MCP 内自由选模型）**
 
-1. **注册全局 MCP**（编辑 `~/.gemini/config/mcp_config.json`）：
+1. **一键安装主 Agent 转发插件（`agx mcp-agent install`）** — 宿主 `/model` 选最轻量的 `Hydrogen` / `Haiku` 仅负责转发与本地文件读写手脚，整个对话的连续上下文全部落在 Gemini Web MCP，且可在 MCP 内随时切换模型：
+
+```bash
+agx mcp-agent install                            # 自动注册 `/agents` 中的 `gemini-mcp*` 主 Agent、`/gemini-mcp` 命令与持久转发钩子
+agy --agent gemini-mcp                           # 或在聊天内输入 `/agents` 选择 `gemini-mcp` / `gemini-mcp-carbon` / `gemini-mcp-neon`
+```
+
+在任意普通对话中也可直接输入斜杠命令开关转发、在 MCP 内无损热切模型（全程延续同一条远端 `c_xxx` 上下文）：
+- `/gemini-mcp on carbon max` — 开启当前会话持久 MCP 转发并选用 `4 Carbon · Deep Think`
+- `/gemini-mcp models` — 查看 Gemini MCP 内部全部可选模型（`carbon` / `neon` / `hydrogen` / `auto`）与当前绑定会话
+- `/gemini-mcp neon max` / `/gemini-mcp hydrogen` — 会话中途在 MCP 内无损切换模型与思考强度
+- `/gemini-mcp off` — 关闭当前会话的 MCP 转发，恢复宿主模型直答
+
+2. **或手动挂载底层 MCP + Subagent 异步卸载**（编辑 `~/.gemini/config/mcp_config.json`）：
 
 ```json
 {
@@ -47,7 +60,7 @@
 }
 ```
 
-2. **创建并委派 Subagent 卸载算力** — 直接发给 Antigravity，或写入项目规则 `.agents/rules/agx-offload.md`：
+3. **创建并委派 Subagent 卸载算力** — 直接发给 Antigravity，或写入项目规则 `.agents/rules/agx-offload.md`：
 
 ```markdown
 遇到深度架构推演、跨文件独立代码评审或长耗时调研时：

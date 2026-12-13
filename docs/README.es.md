@@ -67,6 +67,7 @@ agx mcp-http token --ttl 30m                    # Token temporal de 30m (cerrar:
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **Selector `/model`, TUI, CLI y Defensa Zero-Trust**
 
 ```bash
+agx mcp-agent install                            # Instala el agente reenviador `gemini-mcp` en `/agents` y `/gemini-mcp` con selector de modelo interno MCP
 agx gateway start --daemon                       # Pasarela local 127.0.0.1:18080 (OpenAI /v1 + Anthropic /v1/messages + Vertex + Tool Calling local)
 agx connect --show-secrets                       # Parámetros para selector de modelos en Cursor / Cherry Studio / OpenCode / Codex
 agx launch claude                                # Sesión aislada de Claude Code / `agx launch agy` con `/model` conectado a agx

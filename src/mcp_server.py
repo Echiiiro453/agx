@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -39,6 +40,7 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 TASK_ID_RE = re.compile(r"^[a-z0-9_-]{8,64}$")
 TASK_TTL_SECONDS = 7 * 86400
+RELAY_TTL_SECONDS = 30 * 86400
 MAX_TIMEOUT_SECONDS = 3600
 MIN_TIMEOUT_SECONDS = 30
 MAX_WAIT_SECONDS = 25.0
@@ -68,6 +70,142 @@ def _tasks_dir() -> Path:
     except OSError:
         pass
     return d
+
+
+_SAFE_SESSION_KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+
+
+def _relays_dir() -> Path:
+    d = ga.BASE_DIR / "mcp_relays"
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def normalize_relay_session_key(raw_key: str) -> str:
+    cleaned = str(raw_key or "").strip()
+    if not cleaned:
+        return "default"
+    if _SAFE_SESSION_KEY_RE.fullmatch(cleaned):
+        return cleaned.lower()
+    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:32]
+    return f"s_{digest}"
+
+
+def _relay_json_path(session_key: str) -> Path:
+    sk = normalize_relay_session_key(session_key)
+    return _relays_dir() / f"{sk}.json"
+
+
+def _relay_lock_path(session_key: str) -> Path:
+    sk = normalize_relay_session_key(session_key)
+    return _relays_dir() / f"{sk}.lock"
+
+
+@contextmanager
+def _relay_flock(session_key: str) -> Iterator[str]:
+    sk = normalize_relay_session_key(session_key)
+    lp = _relay_lock_path(sk)
+    fd = os.open(str(lp), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.chmod(lp, 0o600)
+    except OSError:
+        pass
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield sk
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _read_relay_unlocked(session_key: str) -> dict[str, Any]:
+    sk = normalize_relay_session_key(session_key)
+    p = _relay_json_path(sk)
+    if p.is_file():
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                loaded.setdefault("session_key", sk)
+                return loaded
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "session_key": sk,
+        "relay_enabled": False,
+        "model": "",
+        "effort": "",
+        "feature_mode": "",
+        "transport": "",
+        "conversation_id": "",
+        "parent_request_id": "",
+        "parent_response_id": "",
+        "last_task_id": "",
+        "turn_count": 0,
+        "updated_at": "",
+    }
+
+
+def _write_relay_unlocked(session_key: str, data: dict[str, Any]) -> None:
+    sk = normalize_relay_session_key(session_key)
+    p = _relay_json_path(sk)
+    data["session_key"] = sk
+    data["updated_at"] = _utc_now_iso()
+    tmp = p.with_name(f".{p.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, payload.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+
+
+def _apply_task_to_relay_unlocked(rel: dict[str, Any], task: dict[str, Any]) -> bool:
+    """将已完成或挂起任务的远端会话坐标幂等合并进已持锁的转发账本。"""
+    r_gen = str(task.get("relay_generation") or "").strip()
+    if r_gen and rel.get("context_generation") and rel.get("context_generation") != r_gen:
+        return False
+    tid = str(task.get("task_id") or "")
+    t_status = str(task.get("status") or "")
+    rounds_len = len(task.get("rounds") or [])
+    marker = f"{tid}:{rounds_len}:{t_status}" if tid else ""
+    changed = False
+    if task.get("conversation_id") and rel.get("conversation_id") != str(task["conversation_id"]):
+        rel["conversation_id"] = str(task["conversation_id"])
+        changed = True
+    if task.get("parent_request_id") and rel.get("parent_request_id") != str(task["parent_request_id"]):
+        rel["parent_request_id"] = str(task["parent_request_id"])
+        changed = True
+    if task.get("parent_response_id") and rel.get("parent_response_id") != str(task["parent_response_id"]):
+        rel["parent_response_id"] = str(task["parent_response_id"])
+        changed = True
+    if task.get("model_actual") and rel.get("last_model_actual") != str(task["model_actual"]):
+        rel["last_model_actual"] = str(task["model_actual"])
+        changed = True
+    if marker and rel.get("last_synced_marker") != marker and t_status in ("completed", "needs_input", "needs_approval"):
+        rel["turn_count"] = int(rel.get("turn_count") or 0) + 1
+        rel["last_synced_marker"] = marker
+        changed = True
+    return changed
+
+
+def _sync_relay_from_completed_task(task: dict[str, Any]) -> None:
+    """后台 Worker 或同步等待收敛后，幂等地将最新远端会话坐标写回宿主转发会话账本。"""
+    r_key = str(task.get("relay_session_key") or "").strip()
+    if not r_key:
+        return
+    with _relay_flock(r_key) as sk:
+        rel = _read_relay_unlocked(sk)
+        if _apply_task_to_relay_unlocked(rel, task):
+            _write_relay_unlocked(sk, rel)
 
 
 def _validate_task_id(task_id: str) -> str:
@@ -191,8 +329,31 @@ def _reconcile_task_unlocked(task_id: str, task: dict[str, Any]) -> dict[str, An
     return task
 
 
+def _cleanup_expired_relays() -> None:
+    """清理超过 30 天未活跃的转发会话账本及配对锁文件。"""
+    now = time.time()
+    try:
+        rd = _relays_dir()
+    except OSError:
+        return
+    for p in rd.glob("*.json"):
+        try:
+            if (now - p.stat().st_mtime) < RELAY_TTL_SECONDS:
+                continue
+            sk = p.stem
+            if not _SAFE_SESSION_KEY_RE.fullmatch(sk):
+                continue
+            with _relay_flock(sk):
+                if p.exists() and (now - p.stat().st_mtime) >= RELAY_TTL_SECONDS:
+                    p.unlink(missing_ok=True)
+                    _relay_lock_path(sk).unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
 def _cleanup_expired_tasks() -> None:
-    """清理超过 7 天的已结束历史任务账本。"""
+    """清理超过 7 天的已结束历史任务账本与超过 30 天的过期转发会话账本。"""
+    _cleanup_expired_relays()
     now = time.time()
     try:
         d = _tasks_dir()
@@ -421,6 +582,7 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
             })
             cur["rounds"] = rounds[-20:]
             _write_task_unlocked(tid, cur)
+        _sync_relay_from_completed_task(cur)
         return 0 if ok else 1
     except Exception as exc:  # noqa: BLE001
         err_detail = _redact_diagnostic(f"{type(exc).__name__}: {exc}")
@@ -459,7 +621,10 @@ def _wait_task_briefly(task_id: str, wait_seconds: float) -> dict[str, Any]:
             if t is None:
                 raise ValueError(f"未找到任务: {task_id}")
             t = _reconcile_task_unlocked(task_id, t)
-        if t.get("status") != "running" or time.monotonic() >= deadline:
+        if t.get("status") != "running":
+            _sync_relay_from_completed_task(t)
+            return t
+        if time.monotonic() >= deadline:
             return t
         time.sleep(min(0.4, max(0.05, deadline - time.monotonic())))
 
@@ -852,6 +1017,355 @@ def _tool_task_reply(args: dict[str, Any]) -> dict[str, Any]:
     return _public_task_view(task)
 
 
+def _parse_mcp_model_and_effort(
+    raw_model: str | None,
+    raw_effort: str | None,
+    state: dict[str, Any],
+) -> tuple[str | None, str | None]:
+    """解析 MCP 模型与思考强度（兼容 `carbon-max`、`gemini-4-neon-xhigh` 等组合写法）。"""
+    m_val = str(raw_model or "").strip() or None
+    e_val = str(raw_effort or "").strip().lower() or None
+    if m_val is not None:
+        try:
+            import model_bridge as mb
+
+            cleaned = mb.strip_provider_prefix(m_val)
+            low = re.sub(r"[\s_]+", "-", cleaned.lower()).strip("-")
+            low_no_gem = low.removeprefix("gemini-") if low.startswith("gemini-") else low
+            for suffix, eff in mb.EFFORT_SUFFIX_RULES:
+                if low_no_gem.endswith(suffix) and len(low_no_gem) > len(suffix):
+                    cand_base = low_no_gem[: len(low_no_gem) - len(suffix)]
+                    try:
+                        ga.resolve_model_spec(cand_base, "", state)
+                        m_val = cand_base
+                        if e_val is None:
+                            e_val = eff
+                        break
+                    except ValueError:
+                        continue
+            else:
+                try:
+                    ga.resolve_model_spec(m_val, "", state)
+                except ValueError:
+                    ga.resolve_model_spec(low_no_gem, "", state)
+                    m_val = low_no_gem
+        except ImportError:
+            ga.resolve_model_spec(m_val, "", state)
+
+    if e_val is not None:
+        eff_aliases = {"xhigh": "max", "deep-think": "max", "deep": "max", "extended": "high", "standard": "low", "minimal": "low"}
+        e_val = eff_aliases.get(e_val, e_val)
+        ga.resolve_effort_spec(e_val)
+    return m_val, e_val
+
+
+def _build_mcp_selectable_catalog(state: dict[str, Any]) -> list[dict[str, Any]]:
+    presets = [
+        {"id": "carbon", "selector_alias": "carbon-max", "display": "4 Carbon (Ultra / Deep Think)", "recommended_effort": "max", "category": "MODE_CATEGORY_ULTRA"},
+        {"id": "neon", "selector_alias": "neon-xhigh", "display": "4 Neon (Pro / Extra High)", "recommended_effort": "max", "category": "MODE_CATEGORY_PRO"},
+        {"id": "hydrogen", "selector_alias": "hydrogen", "display": "4 Hydrogen (Fast)", "recommended_effort": "high", "category": "MODE_CATEGORY_FAST"},
+        {"id": "auto", "selector_alias": "auto", "display": "Auto (Gemini Web Dynamic)", "recommended_effort": "auto", "category": "MODE_CATEGORY_AUTO"},
+    ]
+    live_by_cat: dict[str, dict[str, Any]] = {}
+    extra_live: list[dict[str, Any]] = []
+    for rec in state.get("available_models") or []:
+        if not isinstance(rec, dict):
+            continue
+        cat = str(rec.get("mode_category") or "")
+        entry = {
+            "mode_id": str(rec.get("id") or ""),
+            "display": ga.model_display_name_from_record(rec),
+            "aliases": ga.model_short_aliases(rec),
+            "category": cat,
+        }
+        if cat and cat not in live_by_cat:
+            live_by_cat[cat] = entry
+        else:
+            extra_live.append(entry)
+    for item in presets:
+        matched = live_by_cat.get(item["category"])
+        if matched:
+            item["mode_id"] = matched["mode_id"]
+            item["account_display"] = matched["display"]
+    for ex in extra_live:
+        presets.append({
+            "id": ex["mode_id"] or ex["display"],
+            "selector_alias": (ex["aliases"][0] if ex["aliases"] else ex["display"]),
+            "display": ex["display"],
+            "recommended_effort": "auto",
+            "category": ex["category"],
+            "mode_id": ex["mode_id"],
+        })
+    return presets
+
+
+def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
+    """在 MCP 转发通道内部查看可选模型、热切换模型/思考强度、或开关/重置会话上下文转发绑定。"""
+    state, cookie_str = _load_auth_or_auto_refresh()
+    raw_sk = str(args.get("session_key") or "default").strip()
+    m_val, e_val = _parse_mcp_model_and_effort(args.get("model"), args.get("effort"), state)
+    f_val = str(args.get("feature_mode") or "").strip().lower() or None
+    if f_val is not None and f_val not in ga.FEATURE_MODE_MAP:
+        raise ValueError(f"`feature_mode` 仅支持: {', '.join(ga.FEATURE_MODE_MAP.keys())}。")
+
+    bind_conv = str(args.get("bind_conversation") or "").strip()
+    resolved_bind: dict[str, Any] | None = None
+    if bind_conv:
+        if not state.get("logged_in"):
+            raise RuntimeError("当前未登录 Gemini Agent，请先在终端运行 `agx login`。")
+        resolved_bind = isup.resolve_conversation_target(bind_conv, state, cookie_str, load_turns=True, history_limit=2)
+
+    if bool(args.get("update_global", False)) and (m_val or e_val or f_val):
+        with ga._state_flock():
+            st_mut = ga.load_state() or state
+            saved = dict(st_mut.get("defaults") or {}) if isinstance(st_mut.get("defaults"), dict) else {}
+            if m_val:
+                is_exact_hex = bool(re.fullmatch(r"[0-9a-fA-F]{16}", m_val))
+                id_val = m_val if is_exact_hex else ""
+                ga.resolve_model_spec(m_val, id_val, st_mut)
+                saved["model"] = m_val
+                saved["mode_id"] = id_val
+            if e_val:
+                ga.resolve_effort_spec(e_val)
+                saved["effort"] = e_val
+            if f_val:
+                saved["feature_mode"] = f_val
+            st_mut["defaults"] = saved
+            ga.save_state(st_mut)
+            ga.save_env_file(st_mut)
+            state = st_mut
+
+    defaults = ga.get_effective_defaults(state)
+    with _relay_flock(raw_sk) as sk:
+        rel = _read_relay_unlocked(sk)
+        changed = False
+        if args.get("relay_enabled") is not None:
+            rel["relay_enabled"] = bool(args["relay_enabled"])
+            changed = True
+        if m_val is not None:
+            rel["model"] = m_val
+            changed = True
+        if e_val is not None:
+            rel["effort"] = e_val
+            changed = True
+        if f_val is not None:
+            rel["feature_mode"] = f_val
+            changed = True
+        if rel.get("relay_enabled"):
+            if not rel.get("model"):
+                rel["model"] = str(defaults.get("model") or "carbon")
+                changed = True
+            if not rel.get("effort"):
+                rel["effort"] = str(defaults.get("effort") or "max")
+                changed = True
+        if bool(args.get("reset_context", False)):
+            rel["conversation_id"] = ""
+            rel["parent_request_id"] = ""
+            rel["parent_response_id"] = ""
+            rel["last_task_id"] = ""
+            rel["last_synced_marker"] = ""
+            rel["turn_count"] = 0
+            rel["context_generation"] = uuid.uuid4().hex[:12]
+            changed = True
+        if resolved_bind is not None:
+            rel["conversation_id"] = str(resolved_bind["conversation_id"])
+            rel["parent_request_id"] = str(resolved_bind.get("parent_request_id") or "")
+            rel["parent_response_id"] = str(resolved_bind.get("parent_response_id") or "")
+            rel["last_task_id"] = ""
+            rel["last_synced_marker"] = ""
+            rel["turn_count"] = 0
+            rel["context_generation"] = uuid.uuid4().hex[:12]
+            changed = True
+        if changed:
+            _write_relay_unlocked(sk, rel)
+
+    eff_model = str(rel.get("model") or defaults.get("model") or "carbon")
+    eff_effort = str(rel.get("effort") or defaults.get("effort") or "max")
+    eff_feature = str(rel.get("feature_mode") or defaults.get("feature_mode") or "remy")
+    try:
+        cat_e, _, mid_e = ga.resolve_model_spec(eff_model, "", state)
+        eff_display = ga.format_model_display(cat_e, mid_e, state)
+    except ValueError:
+        eff_display = eff_model
+
+    return {
+        "logged_in": bool(state.get("logged_in")),
+        "session_key": rel["session_key"],
+        "relay_enabled": bool(rel.get("relay_enabled")),
+        "active_model": eff_model,
+        "active_model_display": eff_display,
+        "active_effort": eff_effort,
+        "active_feature_mode": eff_feature,
+        "conversation_id": rel.get("conversation_id") or "",
+        "turn_count": int(rel.get("turn_count") or 0),
+        "last_task_id": rel.get("last_task_id") or "",
+        "selectable_models": _build_mcp_selectable_catalog(state),
+        "selectable_efforts": ["auto", "low", "medium", "high", "max"],
+        "selectable_feature_modes": list(ga.FEATURE_MODE_MAP.keys()),
+    }
+
+
+def _tool_relay_chat(args: dict[str, Any]) -> dict[str, Any]:
+    """主 Agent 透明上下文转发入口：按 session_key 自动延续同一条 Gemini Web 会话上下文并应用会话内所选 MCP 模型。"""
+    _cleanup_expired_tasks()
+    user_prompt = str(args.get("prompt") or "").strip()
+    if not user_prompt:
+        raise ValueError("缺少必填参数 `prompt`。")
+
+    state, cookie_str = _load_auth_or_auto_refresh()
+    if not state.get("logged_in"):
+        raise RuntimeError("当前未登录或 Cookie 已过期，请先在终端运行 `agx login` 连接本机 Chrome。")
+
+    raw_sk = str(args.get("session_key") or "default").strip()
+    m_override, e_override = _parse_mcp_model_and_effort(args.get("model"), args.get("effort"), state)
+    f_override = str(args.get("feature_mode") or "").strip().lower() or None
+    if f_override is not None and f_override not in ga.FEATURE_MODE_MAP:
+        raise ValueError(f"`feature_mode` 仅支持: {', '.join(ga.FEATURE_MODE_MAP.keys())}。")
+
+    bind_conv = str(args.get("bind_conversation") or "").strip()
+    resolved_bind: dict[str, Any] | None = None
+    if bind_conv:
+        resolved_bind = isup.resolve_conversation_target(bind_conv, state, cookie_str, load_turns=True, history_limit=2)
+
+    persist_model = bool(args.get("persist_model", True))
+    enable_hook = args.get("relay_enabled")
+    timeout_s = max(MIN_TIMEOUT_SECONDS, min(int(args.get("timeout", 600) or 600), MAX_TIMEOUT_SECONDS))
+    wait_s = max(0.0, min(float(args.get("wait_seconds", 25.0) if args.get("wait_seconds") is not None else 25.0), MAX_WAIT_SECONDS))
+
+    with _relay_flock(raw_sk) as sk:
+        rel = _read_relay_unlocked(sk)
+
+        # 检查上一轮任务是否仍在运行或等待用户确认 154/151 卡片（除非显式 reset_context 或切换绑定会话）
+        prev_tid = str(rel.get("last_task_id") or "").strip()
+        bypass_prev = bool(args.get("reset_context", False)) or (resolved_bind is not None)
+        if prev_tid and not bypass_prev and TASK_ID_RE.fullmatch(prev_tid):
+            with _task_flock(prev_tid):
+                prev_t = _read_task_unlocked(prev_tid)
+                if prev_t is not None:
+                    prev_t = _reconcile_task_unlocked(prev_tid, prev_t)
+                    p_status = str(prev_t.get("status") or "")
+                    if p_status == "running":
+                        raise RuntimeError(
+                            f"当前会话上一轮任务 ({prev_tid}) 仍在云端运行中；请调用 agx_task_status(task_id='{prev_tid}', wait_seconds=25) 等待结果，或调用 agx_task_cancel 终止后再发新消息。"
+                        )
+                    if p_status in ("needs_approval", "needs_input"):
+                        _apply_task_to_relay_unlocked(rel, prev_t)
+                        _write_relay_unlocked(sk, rel)
+                        raise RuntimeError(
+                            f"当前会话挂起在交互卡片状态 ({p_status}, task_id='{prev_tid}')；请先向用户展示卡片并调用 agx_task_reply(task_id='{prev_tid}', ...) 提交回复。"
+                        )
+                    # 原地幂等合并上一轮已完成任务的最新远端坐标，消除 Worker 释放 _task_flock 到获取 _relay_flock 间的跨进程竞态窗口
+                    _apply_task_to_relay_unlocked(rel, prev_t)
+
+        if bool(args.get("reset_context", False)):
+            rel["conversation_id"] = ""
+            rel["parent_request_id"] = ""
+            rel["parent_response_id"] = ""
+            rel["last_task_id"] = ""
+            rel["last_synced_marker"] = ""
+            rel["turn_count"] = 0
+            rel["context_generation"] = uuid.uuid4().hex[:12]
+
+        if resolved_bind is not None:
+            rel["conversation_id"] = str(resolved_bind["conversation_id"])
+            rel["parent_request_id"] = str(resolved_bind.get("parent_request_id") or "")
+            rel["parent_response_id"] = str(resolved_bind.get("parent_response_id") or "")
+            rel["last_task_id"] = ""
+            rel["last_synced_marker"] = ""
+            rel["turn_count"] = 0
+            rel["context_generation"] = uuid.uuid4().hex[:12]
+
+        if persist_model:
+            if m_override is not None:
+                rel["model"] = m_override
+            if e_override is not None:
+                rel["effort"] = e_override
+            if f_override is not None:
+                rel["feature_mode"] = f_override
+
+        if enable_hook is not None:
+            rel["relay_enabled"] = bool(enable_hook)
+
+        defaults = ga.get_effective_defaults(state)
+        eff_model = m_override or str(rel.get("model") or defaults.get("model") or "carbon")
+        eff_effort = e_override or str(rel.get("effort") or defaults.get("effort") or "max")
+        eff_feature = f_override or str(rel.get("feature_mode") or defaults.get("feature_mode") or "remy")
+        if not rel.get("model"):
+            rel["model"] = eff_model
+        if not rel.get("effort"):
+            rel["effort"] = eff_effort
+
+        conv_id = str(rel.get("conversation_id") or "")
+        parent_req_id = str(rel.get("parent_request_id") or "")
+        parent_resp_id = str(rel.get("parent_response_id") or "")
+        ctx_gen = str(rel.get("context_generation") or "")
+        if not ctx_gen:
+            ctx_gen = uuid.uuid4().hex[:12]
+            rel["context_generation"] = ctx_gen
+
+        # 组装转发载荷：仅在远端尚未建立会话（首轮或重置后首轮）注入 prior_context，防止历史重复叠加
+        prompt_sections: list[str] = []
+        prior_ctx = str(args.get("prior_context") or "").strip()
+        if prior_ctx and not conv_id:
+            prompt_sections.append(f"[Prior Host Conversation Context]\n{prior_ctx}")
+        local_ctx = str(args.get("local_context") or "").strip()
+        if local_ctx:
+            prompt_sections.append(f"[Host Workspace / Local Tool Context]\n{local_ctx}")
+        prompt_sections.append(user_prompt)
+        composed_prompt = "\n\n".join(prompt_sections)
+
+        task_id = f"gt_{int(time.time())}_{uuid.uuid4().hex[:8]}"
+        worker_token = uuid.uuid4().hex
+        now_iso = _utc_now_iso()
+        task_doc: dict[str, Any] = {
+            "task_id": task_id,
+            "status": "running",
+            "created_at": now_iso,
+            "updated_at": now_iso,
+            "round_started_ts": time.time(),
+            "worker_pid": 0,
+            "worker_token": worker_token,
+            "relay_session_key": sk,
+            "relay_generation": ctx_gen,
+            "conversation_id": conv_id,
+            "parent_request_id": parent_req_id,
+            "parent_response_id": parent_resp_id,
+            "pending_request": {
+                "prompt": composed_prompt,
+                "conversation_target": conv_id,
+                "model": eff_model,
+                "effort": eff_effort,
+                "transport": None,
+                "feature_mode": eff_feature,
+                "timeout": timeout_s,
+            },
+            "rounds": [],
+            "live_thoughts": [],
+            "live_statuses": [],
+            "live_text_preview": "",
+            "errors": [],
+        }
+
+        with _task_flock(task_id):
+            _write_task_unlocked(task_id, task_doc)
+            pid = _spawn_detached_worker(task_id, worker_token)
+            task_doc["worker_pid"] = pid
+            _write_task_unlocked(task_id, task_doc)
+
+        rel["last_task_id"] = task_id
+        _write_relay_unlocked(sk, rel)
+
+    if wait_s > 0:
+        task_doc = _wait_task_briefly(task_id, wait_s)
+
+    view = _public_task_view(task_doc)
+    view["session_key"] = sk
+    view["selected_model"] = eff_model
+    view["selected_effort"] = eff_effort
+    view["selected_feature_mode"] = eff_feature
+    return view
+
+
 def _tool_task_cancel(args: dict[str, Any]) -> dict[str, Any]:
     tid = _validate_task_id(str(args.get("task_id") or ""))
     killed = False
@@ -993,6 +1507,50 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     },
+    {
+        "name": "agx_mcp_model",
+        "description": "在 Gemini MCP 转发通道内部列出可选模型（4 Carbon / 4 Neon / 4 Hydrogen / Auto）、热切换当前会话或全局的 MCP 模型与思考强度（auto..max）、开启/关闭持久转发态或重置远端会话上下文。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_key": {"type": "string", "default": "default", "description": "宿主会话标识（建议传当前宿主 conversationId，以实现按会话独立绑定上下文与模型）"},
+                "model": {"type": "string", "description": "可选：要切换的 MCP 模型（carbon / neon / hydrogen / auto / carbon-max / neon-xhigh 或 16 位 modeId）；省略时仅查询"},
+                "effort": {"type": "string", "description": "可选：要切换的思考强度（auto / low / medium / high / max）"},
+                "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：Agent 子模式"},
+                "relay_enabled": {"type": "boolean", "description": "可选：开启(true)或关闭(false)当前宿主会话的 PreInvocation 自动转发钩子"},
+                "reset_context": {"type": "boolean", "default": False, "description": "可选：清空已绑定的远端 conversation_id 以开启新上下文（保留当前所选模型）"},
+                "bind_conversation": {"type": "string", "description": "可选：将当前转发会话绑定到指定 Gemini 网页会话（c_xxx、URL 或分享短链）"},
+                "update_global": {"type": "boolean", "default": False, "description": "可选：是否同时写入全局默认模型配置"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    },
+    {
+        "name": "agx_relay_chat",
+        "description": "主 Agent 透明上下文转发专用入口：自动按 session_key 持久化绑定并接续同一条 Gemini Web 远端会话上下文，使用 agx_mcp_model 选定的模型与思考强度执行对话（默认等待最多 25 秒返回结果；超长思考任务返回 running 与 task_id 供 agx_task_status 续查）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "必填：本轮用户输入或主 Agent 执行本地工具后的回传信息"},
+                "session_key": {"type": "string", "default": "default", "description": "宿主会话标识（传宿主 conversationId 即可自动维持多轮连续上下文）"},
+                "prior_context": {"type": "string", "description": "可选：从普通会话中途切入 MCP 转发模式时，首轮附带的此前历史对话摘要（已建连后自动忽略防重复）"},
+                "local_context": {"type": "string", "description": "可选：主 Agent 在本地工作区读取的相关代码片段、diff 或命令输出"},
+                "model": {"type": "string", "description": "可选：切换或覆盖本会话的 MCP 模型（carbon / neon / hydrogen / auto）"},
+                "effort": {"type": "string", "description": "可选：切换或覆盖思考强度（auto / low / medium / high / max）"},
+                "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：Agent 子模式"},
+                "persist_model": {"type": "boolean", "default": True, "description": "若传了 model/effort，是否持久保存为该 session_key 后续轮次的默认 MCP 模型"},
+                "relay_enabled": {"type": "boolean", "description": "可选：同步更新该会话的持久转发开关状态"},
+                "bind_conversation": {"type": "string", "description": "可选：绑定接续指定网页会话（c_xxx、URL 或分享短链）"},
+                "reset_context": {"type": "boolean", "default": False, "description": "可选：重置远端上下文并开启全新会话"},
+                "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "default": 600, "description": "后台流式空闲超时秒数"},
+                "wait_seconds": {"type": "number", "minimum": 0, "maximum": 25, "default": 25, "description": "同步等待秒数（默认 25s，短中任务单次调用直出回复）"},
+            },
+            "required": ["prompt"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    },
 ]
 
 READONLY_TOOL_NAMES: frozenset[str] = frozenset({
@@ -1010,6 +1568,8 @@ _TOOL_HANDLERS = {
     "agx_task_status": _tool_task_status,
     "agx_task_reply": _tool_task_reply,
     "agx_task_cancel": _tool_task_cancel,
+    "agx_mcp_model": _tool_mcp_model,
+    "agx_relay_chat": _tool_relay_chat,
 }
 
 

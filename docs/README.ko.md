@@ -67,6 +67,7 @@ agx mcp-http token --ttl 30m                    # 30분 자동 만료 토큰 발
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model` 모델 선택기 통합, 터미널 TUI 및 CLI**
 
 ```bash
+agx mcp-agent install                            # `gemini-mcp` 메인 에이전트 컨텍스트 전달 플러그인 설치 (`/agents` 선택 및 `/gemini-mcp carbon|neon|hydrogen` MCP 내부 모델 전환)
 agx gateway start --daemon                       # 로컬 127.0.0.1:18080 다중 프로토콜 게이트웨이 (OpenAI /v1 · Anthropic /v1/messages · Vertex + 로컬 Tool Call 합성)
 agx connect --show-secrets                       # Cursor / Cherry Studio / Cline 모델 선택기 연결 정보 (opencode/codex --write 지원)
 agx launch claude                                # 기존 로그인 오염 없이 Claude Code / `agx launch agy` `/model` 격리 실행

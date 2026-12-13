@@ -67,6 +67,7 @@ agx mcp-http token --ttl 30m                    # 30-Minuten-Token erstellen (st
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model`-Modellauswahl, TUI, CLI &amp; Zero-Trust-Schutz**
 
 ```bash
+agx mcp-agent install                            # Installiert den `gemini-mcp`-Relay-Hauptagenten in `/agents` inkl. `/gemini-mcp`-Modellwechsel im MCP
 agx gateway start --daemon                       # Lokales 127.0.0.1:18080 Multi-Protokoll-Gateway (OpenAI /v1 + Anthropic /v1/messages + Vertex + Tool Calling)
 agx connect --show-secrets                       # Modellauswahl für Cursor / Cherry Studio / OpenCode / Codex einrichten
 agx launch claude                                # Isolierte Claude-Code- / `agx launch agy`-Sitzung mit `/model` über agx

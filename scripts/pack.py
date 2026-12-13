@@ -29,6 +29,7 @@ MODULES = (
     "chrome_cookie.py",
     "interactive_support.py",
     "mcp_http.py",
+    "mcp_relay_agent.py",
     "mcp_server.py",
     "model_bridge.py",
     "tui_app.py",

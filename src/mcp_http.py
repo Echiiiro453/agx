@@ -159,6 +159,30 @@ def detect_tailscale_dns_name(timeout: float = 2.0) -> str:
     return ""
 
 
+def _default_mcp_http_host() -> str:
+    cfg = ga._load_user_cfg()
+    return str(((cfg.get("mcp_http") or {}).get("host")) or DEFAULT_MCP_HTTP_HOST).strip() or DEFAULT_MCP_HTTP_HOST
+
+
+def _default_mcp_http_port() -> int:
+    cfg = ga._load_user_cfg()
+    p = ((cfg.get("mcp_http") or {}).get("port"))
+    return int(p) if isinstance(p, int) and 1 <= p <= 65535 else DEFAULT_MCP_HTTP_PORT
+
+
+def _default_mcp_http_idle_minutes() -> int:
+    cfg = ga._load_user_cfg()
+    val = ((cfg.get("mcp_http") or {}).get("idle_timeout_minutes"))
+    return max(0, int(val)) if isinstance(val, int) else DEFAULT_IDLE_TIMEOUT_MINUTES
+
+
+def _configured_reverse_proxy_upstream(cfg: dict[str, Any] | None = None) -> str:
+    if isinstance(cfg, dict) and str(cfg.get("reverse_proxy_upstream") or "").strip():
+        return str(cfg["reverse_proxy_upstream"]).strip()
+    ucfg = ga._load_user_cfg()
+    return str(((ucfg.get("mcp_http") or {}).get("reverse_proxy_upstream")) or "").strip()
+
+
 def load_mcp_http_config() -> dict[str, Any]:
     with _cfg_flock():
         p = _cfg_file()
@@ -201,11 +225,14 @@ def ensure_mcp_http_config(
         if not cfg.get("signing_secret"):
             cfg["signing_secret"] = _generate_signing_secret()
             changed = True
+        def_host = _default_mcp_http_host()
+        def_port = _default_mcp_http_port()
+        def_idle = _default_mcp_http_idle_minutes()
         if "host" not in cfg or host is not None:
-            cfg["host"] = (host or cfg.get("host") or DEFAULT_MCP_HTTP_HOST).strip() or DEFAULT_MCP_HTTP_HOST
+            cfg["host"] = (host or cfg.get("host") or def_host).strip() or def_host
             changed = True
         if "port" not in cfg or port is not None:
-            cfg["port"] = int(port if port is not None else (cfg.get("port") or DEFAULT_MCP_HTTP_PORT))
+            cfg["port"] = int(port if port is not None else (cfg.get("port") or def_port))
             changed = True
         if "read_only" not in cfg or read_only is not None:
             cfg["read_only"] = bool(read_only if read_only is not None else cfg.get("read_only", False))
@@ -221,7 +248,7 @@ def ensure_mcp_http_config(
                 int(
                     idle_timeout_minutes
                     if idle_timeout_minutes is not None
-                    else cfg.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES)
+                    else cfg.get("idle_timeout_minutes", def_idle)
                 ),
             )
             changed = True
@@ -1148,10 +1175,12 @@ def build_endpoint_urls(cfg: dict[str, Any], *, ts_dns: str | None = None) -> di
 
 
 def render_caddy_snippet(cfg: dict[str, Any]) -> str:
-    port = int(cfg.get("port") or DEFAULT_MCP_HTTP_PORT)
+    port = int(cfg.get("port") or _default_mcp_http_port())
     sec = str(cfg.get("path_secret") or "")
+    upstream_note = _configured_reverse_proxy_upstream(cfg)
+    hdr_note = f"（与本地反向代理 {upstream_note} 共享入口）" if upstream_note else "（可嵌入任意现有 Caddyfile 站点块）"
     return (
-        f"# 将此无缓冲路由块加入现有的 127.0.0.1:8080 Caddyfile（与前端/网关共享同一 8080 入口）\n"
+        f"# 将此无缓冲路由块加入你的 Caddyfile{hdr_note}\n"
         f"handle /{sec}/* {{\n"
         f"    reverse_proxy 127.0.0.1:{port} {{\n"
         f"        flush_interval -1\n"
@@ -1163,15 +1192,18 @@ def render_caddy_snippet(cfg: dict[str, Any]) -> str:
 
 
 def render_funnel_commands(cfg: dict[str, Any]) -> dict[str, str]:
-    port = int(cfg.get("port") or DEFAULT_MCP_HTTP_PORT)
+    port = int(cfg.get("port") or _default_mcp_http_port())
     sec = str(cfg.get("path_secret") or "")
-    return {
+    upstream = _configured_reverse_proxy_upstream(cfg)
+    out = {
         "funnel_path_on": f"tailscale funnel --bg --https=443 --set-path /{sec} http://127.0.0.1:{port}/{sec}",
-        "funnel_8080_root_on": "tailscale funnel --bg --https=443 http://127.0.0.1:8080",
         "funnel_8443_standalone_on": f"tailscale funnel --bg --https=8443 http://127.0.0.1:{port}",
         "funnel_path_off": f"tailscale funnel --https=443 --set-path /{sec} off",
         "funnel_all_off": "tailscale funnel off",
     }
+    if upstream:
+        out["funnel_root_upstream_on"] = f"tailscale funnel --bg --https=443 {upstream}"
+    return out
 
 
 def run_foreground_server(
@@ -1290,7 +1322,7 @@ def _print_status_card(cfg: dict[str, Any], *, show_secrets: bool, pal: Any) -> 
     print(f"公网 MCP URL: {pal.model(display_urls['public_mcp'])}")
     if health:
         print(f"实时会话/封禁: 活跃会话={health.get('active_sessions', 0)} | 当前封禁IP={health.get('active_bans', 0)}")
-    print(pal.meta("Tailscale Funnel 路径挂载（与现有 127.0.0.1:8080 Caddy 共存免改配置）:"))
+    print(pal.meta("Tailscale Funnel 受控路径挂载（独立子路径映射，不影响本机其他端口服务）:"))
     cmd_Preview = f_cmds["funnel_path_on"] if show_secrets else f_cmds["funnel_path_on"].replace(cfg["path_secret"], sec_disp)
     print(f"  开启: {cmd_Preview}")
     print(f"  关闭: {f_cmds['funnel_all_off']}")
@@ -1468,11 +1500,14 @@ def cmd_mcp_http(args: argparse.Namespace) -> int:
         cmds = render_funnel_commands(cfg)
         if sub_f == "cmd":
             print(pal.header("Tailscale Funnel 受控暴露命令（按需执行，平时不用随时 off）"))
-            print(f"# 1. 挂载隐藏 MCP 路径到 127.0.0.1:{cfg['port']}（与现有 127.0.0.1:8080 Caddy 共存零冲突）:")
+            print(f"# 1. 挂载隐藏 MCP 子路径到 127.0.0.1:{cfg['port']}（与其他本地服务零端口冲突）:")
             print(cmds["funnel_path_on"])
-            print("\n# 2. 若同时需要把根路径 / 指向你现有的 127.0.0.1:8080 Caddy:")
-            print(cmds["funnel_8080_root_on"])
-            print("\n# 3. 联调结束后一键关闭全部公网暴露（域名永久保留）:")
+            if cmds.get("funnel_root_upstream_on"):
+                print(f"\n# 2. 可选：将根路径 / 指向已配置的本地反向代理 ({_configured_reverse_proxy_upstream(cfg)}):")
+                print(cmds["funnel_root_upstream_on"])
+                print("\n# 3. 联调结束后一键关闭全部公网暴露（域名永久保留）:")
+            else:
+                print("\n# 2. 联调结束后一键关闭全部公网暴露（域名永久保留）:")
             print(cmds["funnel_all_off"])
             return 0
         if sub_f == "status":
@@ -1529,7 +1564,7 @@ def register_mcp_http_subparser(subparsers: Any, add_color_fn: Callable[[argpars
 
     def _add_cfg_flags(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--host", default=None, help=f"监听地址（默认 {DEFAULT_MCP_HTTP_HOST} 仅本地回环）")
-        sp.add_argument("--port", type=int, default=None, help=f"监听端口（默认 {DEFAULT_MCP_HTTP_PORT}，避免与 8080 Caddy 冲突）")
+        sp.add_argument("--port", type=int, default=None, help=f"监听端口（默认 {_default_mcp_http_port()}，可通过 `agx config set mcp_http.port` 修改）")
         grp_ro = sp.add_mutually_exclusive_group()
         grp_ro.add_argument("--read-only", action="store_true", help="全局强制只读模式（仅暴露只读 MCP 工具）")
         grp_ro.add_argument("--read-write", action="store_true", help="允许通过权限校验的令牌调用异步任务工具")
@@ -1571,7 +1606,7 @@ def register_mcp_http_subparser(subparsers: Any, add_color_fn: Callable[[argpars
     p_rot.add_argument("--rotate-path", action="store_true", help="同时重新生成 192-bit 隐藏能力路径前缀")
     add_color_fn(p_rot)
 
-    p_caddy = sub.add_parser("caddy-snippet", help="输出供现有 127.0.0.1:8080 Caddyfile 使用的无缓冲反向代理配置块")
+    p_caddy = sub.add_parser("caddy-snippet", help="输出供本地 Caddyfile 使用的无缓冲反向代理配置块")
     add_color_fn(p_caddy)
 
     p_fun = sub.add_parser("funnel", help="查看或切换 Tailscale Funnel 对该隐藏 MCP 路径的受控公网映射")

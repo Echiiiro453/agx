@@ -33,6 +33,7 @@ MODULES = (
     "mcp_server.py",
     "model_bridge.py",
     "tui_app.py",
+    "user_config.py",
     "vertex_gateway.py",
 )
 

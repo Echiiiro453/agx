@@ -24,8 +24,8 @@
 Install and configure agx on my machine so I can 2x my Antigravity / Gemini quota. Pause only if macOS Keychain prompts for permission, if I need to paste a fallback browser cURL, or click a Tailscale link:
 
 1. Run `./install.sh` in the agx repo and verify `agx --help`.
-2. Run `agx login` — on macOS/Linux it automatically scans my local Chrome `.google.com` session and enables seamless auto-renewal on cookie rotation (falls back to clipboard "Copy as cURL" only if needed). Lock defaults via `agx use -m carbon -e max --feature-mode remy`.
-3. Run `agx mcp-agent install` to install the `agx-relay` plugin (`gemini-mcp` primary forwarder in `/agents` + `/gemini-mcp` live in-MCP model switcher) and register `"agx": {"command": "agx", "args": ["mcp-serve"]}` into `~/.gemini/config/mcp_config.json` safely.
+2. Run `agx login` — on macOS/Linux it automatically scans local Chromium browsers (Chrome / Arc / Brave / Edge) for `.google.com` sessions, enables seamless auto-renewal, and dynamically adapts to the highest model tier & `/agent` or `/app` capability on my account (use `agx config` if a proxy or multi-account `authuser` is needed).
+3. Run `agx mcp-agent install` to install the `agx-relay` plugin (generates `/gemini-web*` dropdown model items tailored to my account's live models + `flash_lite` Subagent quota-saving forwarder) and register `"agx": {"command": "agx", "args": ["mcp-serve"]}` into `~/.gemini/config/mcp_config.json` safely.
 4. If I also need remote HTTPS MCP access via Tailscale: run `agx mcp-http start --daemon --idle-timeout 60`, run `agx mcp-http funnel on` (show me any Tailscale auth URL if prompted), mint a test token with `agx mcp-http token --ttl 30m`, and print the URL + `tailscale funnel off` teardown command.
 ```
 
@@ -35,20 +35,19 @@ Install and configure agx on my machine so I can 2x my Antigravity / Gemini quot
 
 Your Google account has **two separate quota pools**: your IDE/CLI quota (Antigravity / API) and your **Gemini Web Agent sandbox (`gemini.google.com/agent`)**. `agx` turns the Web Agent pool into a local & remote MCP server (`4 Carbon`, `effort=max`) so Antigravity can offload heavy architecture, deep research, and code audits to lightweight subagents without burning your primary quota.
 
-<img src="assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Use in Antigravity &amp; Claude Code (`gemini-mcp` Primary Forwarder + Subagent)**
+<img src="assets/mcp.svg" width="16" height="16" align="absmiddle" /> **Dropdown Model Selection + `flash_lite` Subagent Relay in Antigravity &amp; Claude Code**
 
-1. **1-Command Primary Forwarder (`agx mcp-agent install`)** — Turns your host Main Agent (set `/model` to lightweight `Hydrogen` / `Haiku`) into a zero-quota-burn local forwarder while all conversation context &amp; reasoning live in Gemini Web MCP (with live in-MCP model switching!):
+1. **1-Command Subagent Selector (`agx mcp-agent install`)** — Generates `/` dropdown entries directly from the real models on your Google account (Ultra / Pro / Free) and offloads all MCP polling into a tiny ~2K `flash_lite` / `haiku` Subagent so your primary model quota is never burned on polling loops:
 
 ```bash
-agx mcp-agent install                            # Installs `gemini-mcp*` into `/agents` + `/gemini-mcp` command + PreInvocation hook
-agy --agent gemini-mcp                           # Or pick `gemini-mcp` / `gemini-mcp-carbon` / `gemini-mcp-neon` in `/agents`
+agx mcp-agent install                            # Generates `/gemini-web*` dropdown items + `gemini-web*` flash_lite Subagents
+agx config                                       # Optional: configure proxy, multi-account authuser, browser/profile, or tier mapping
 ```
 
-Inside any chat, control the Gemini MCP brain &amp; switch models on the fly without losing remote `c_xxx` context:
-- `/gemini-mcp on carbon max` — Lock full-conversation MCP forwarding (`4 Carbon · Deep Think`)
-- `/gemini-mcp models` — List selectable models inside Gemini MCP (`carbon`, `neon`, `hydrogen`, `auto`) &amp; bound session
-- `/gemini-mcp neon max` / `/gemini-mcp hydrogen` — Hot-switch the MCP model mid-chat while keeping continuous context
-- `/gemini-mcp off` — Exit MCP forwarding and return to the host model
+Type `/gemini-web` in any chat input box and pick directly from the dropdown menu (continuous remote `c_xxx` context is preserved across model switches):
+- `/gemini-web` — Interactive single-select popup listing your account's Gemini Web models &amp; Off switch
+- `/gemini-web-carbon` / `/gemini-web-neon` / `/gemini-web-hydrogen` — 1-click dropdown items dynamically tailored to your account's live models (`flash_lite` Subagent relay)
+- `/gemini-web-off` — Exit Subagent forwarding and return to the host model
 
 2. **Or Mount Raw MCP + Delegate via Subagent** (`~/.gemini/config/mcp_config.json`):
 
@@ -71,8 +70,8 @@ For deep architecture analysis, second-opinion code reviews, or long research ta
 <img src="assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Public HTTPS MCP via Tailscale Funnel (4 Commands)**
 
 ```bash
-./install.sh && agx login && agx use -m carbon -e max --feature-mode remy  # Auto-connects local Chrome + auto-renews!
-agx mcp-http start --daemon --idle-timeout 60   # Local 127.0.0.1:18088 (no conflict with :8080 Caddy)
+./install.sh && agx login                       # Auto-connects local browser + adapts to your account's best model tier!
+agx mcp-http start --daemon --idle-timeout 60   # Local 127.0.0.1:18088 (isolated subpath, zero port conflicts)
 agx mcp-http funnel on                          # Mounts /<192-bit-secret> over HTTPS 443 h2
 agx mcp-http token --ttl 30m                    # Issues 30m self-expiring Bearer token (off: tailscale funnel off)
 ```

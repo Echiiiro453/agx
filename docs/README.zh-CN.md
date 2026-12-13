@@ -24,8 +24,8 @@
 请帮我在本机一键配置 agx 以实现 Antigravity / Gemini 额度翻倍（除首次可能需在 macOS 钥匙串弹窗点允许或点击 Tailscale 授权链接外，全程自动完成）：
 
 1. 在 agx 仓库根目录运行 `./install.sh`，并验证 `agx --help` 可用。
-2. 直接运行 `agx login` 自动扫描本机 Chrome 的 `.google.com` 登录态并开启过期后台无感续期（仅在未安装 Chrome 或 Windows 下回退剪贴板 "Copy as cURL"）；随后执行 `agx use -m carbon -e max --feature-mode remy`。
-3. 运行 `agx mcp-agent install` 一键安装 `agx-relay` 插件（在 `/agents` 注册 `gemini-mcp` 主 Agent 透明转发器与 `/gemini-mcp` 会话内 MCP 选模型命令），并将 `"agx": {"command": "agx", "args": ["mcp-serve"]}` 安全合并写入 `~/.gemini/config/mcp_config.json`。
+2. 直接运行 `agx login` 自动扫描本机 Chromium 系浏览器（Chrome / Arc / Brave / Edge）的 `.google.com` 登录态并开启过期后台无感续期，同时自动按当前账号实际订阅档位（Ultra / Pro / Free）与 `/agent` 或 `/app` 权限匹配最优可用模型（如需配置代理或多账号槽位可用 `agx config set ...`）。
+3. 运行 `agx mcp-agent install` 按当前账号实时可用模型生成并安装 `agx-relay` 插件（含 `/gemini-web*` 下拉直选菜单与 `flash_lite` 轻量 Subagent 省配额转发器），并将 `"agx": {"command": "agx", "args": ["mcp-serve"]}` 安全合并写入 `~/.gemini/config/mcp_config.json`。
 4. 如需同时开启 Tailscale 公网 HTTPS MCP：运行 `agx mcp-http start --daemon --idle-timeout 60` 与 `agx mcp-http funnel on`（若输出 Tailscale 授权链接请发我点击后重跑），执行 `agx mcp-http token --ttl 30m` 输出公网接入地址、30 分钟限时令牌及关闭命令 `tailscale funnel off`。
 ```
 
@@ -35,20 +35,19 @@
 
 同一个 Google 账号拥有**两套完全独立的配额池**：IDE/CLI 配额（Antigravity / API）与 **Gemini 网页版云端沙盒（`gemini.google.com/agent`）**。`agx` 把网页版 `4 Carbon (effort=max)` 封装为标准 MCP 工具，让 Antigravity 通过轻量 `flash` 子代理把重度架构推演、代码审计与长耗时调研卸载到网页端并行执行，主会话高阶配额消耗直降一半以上。
 
-<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **在 Antigravity / Claude Code 中开启 `gemini-mcp` 主 Agent 透明转发（MCP 内自由选模型）**
+<img src="../assets/mcp.svg" width="16" height="16" align="absmiddle" /> **在 Antigravity / Claude Code 中下拉直选网页模型 + 轻量 Subagent 极省配额转发**
 
-1. **一键安装主 Agent 转发插件（`agx mcp-agent install`）** — 宿主 `/model` 选最轻量的 `Hydrogen` / `Haiku` 仅负责转发与本地文件读写手脚，整个对话的连续上下文全部落在 Gemini Web MCP，且可在 MCP 内随时切换模型：
+1. **一键安装账号自适应下拉菜单与 Subagent 转发器（`agx mcp-agent install`）** — 自动按你账号实际拥有的网页模型（Ultra / Pro / Free）生成 `/` 下拉选项，底层把所有 MCP 通信与长轮询全部隔离在 ~2K 独立小上下文的 `flash_lite`（Claude Code 为 `haiku`）Subagent 中执行，主会话大上下文零轮询消耗：
 
 ```bash
-agx mcp-agent install                            # 自动注册 `/agents` 中的 `gemini-mcp*` 主 Agent、`/gemini-mcp` 命令与持久转发钩子
-agy --agent gemini-mcp                           # 或在聊天内输入 `/agents` 选择 `gemini-mcp` / `gemini-mcp-carbon` / `gemini-mcp-neon`
+agx mcp-agent install                            # 按当前账号实时模型注册 `/gemini-web*` 下拉项与 `gemini-web*` 轻量 Subagent
+agx config                                       # 可选：自定义代理 (network.proxy)、多账号 (auth.authuser)、浏览器或模型档位映射
 ```
 
-在任意普通对话中也可直接输入斜杠命令开关转发、在 MCP 内无损热切模型（全程延续同一条远端 `c_xxx` 上下文）：
-- `/gemini-mcp on carbon max` — 开启当前会话持久 MCP 转发并选用 `4 Carbon · Deep Think`
-- `/gemini-mcp models` — 查看 Gemini MCP 内部全部可选模型（`carbon` / `neon` / `hydrogen` / `auto`）与当前绑定会话
-- `/gemini-mcp neon max` / `/gemini-mcp hydrogen` — 会话中途在 MCP 内无损切换模型与思考强度
-- `/gemini-mcp off` — 关闭当前会话的 MCP 转发，恢复宿主模型直答
+在任意聊天输入框输入 `/gemini-web` 即可直接从下拉菜单点选切换（全程延续同一条远端 `c_xxx` 会话上下文）：
+- `/gemini-web` — 弹出交互单选菜单，上下键点选当前账号可用的 Gemini 网页模型或关闭转发
+- `/gemini-web-carbon` / `/gemini-web-neon` / `/gemini-web-hydrogen` — 按账号实际模型动态生成的一键下拉直选项（零参数回车即走 `flash_lite` Subagent 转发）
+- `/gemini-web-off` — 关闭当前会话的 Subagent 网页转发，恢复宿主原有模型直接回答
 
 2. **或手动挂载底层 MCP + Subagent 异步卸载**（编辑 `~/.gemini/config/mcp_config.json`）：
 
@@ -71,8 +70,8 @@ agy --agent gemini-mcp                           # 或在聊天内输入 `/agent
 <img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Tailscale Funnel 公网加固 HTTPS MCP（4 行命令）**
 
 ```bash
-./install.sh && agx login && agx use -m carbon -e max --feature-mode remy  # 自动扫描本地 Chrome 直连 + 过期自动续期
-agx mcp-http start --daemon --idle-timeout 60   # 监听 127.0.0.1:18088 (与现有 :8080 Caddy 零冲突)
+./install.sh && agx login                       # 自动扫描本地浏览器直连 + 自动适配账号最高可用模型档位
+agx mcp-http start --daemon --idle-timeout 60   # 监听 127.0.0.1:18088 (独立隐藏子路径，与本机其他服务零端口冲突)
 agx mcp-http funnel on                          # 仅将 /<192位隐藏路径> 挂载至 HTTPS 443 h2 无缓冲流
 agx mcp-http token --ttl 30m                    # 签发 30 分钟自动失效令牌 (联调结束关闭: tailscale funnel off)
 ```

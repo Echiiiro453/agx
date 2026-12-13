@@ -126,7 +126,7 @@ def _state_flock() -> Iterator[None]:
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 )
 ORIGIN = "https://gemini.google.com"
 DEFAULT_RPC_PREFIX = "/_/BardChatUi"
@@ -139,6 +139,120 @@ GQL_SUB_SIGNATURE = "2//jkyLeqbh5nmFyM/1TSaWdaQv9jYNtCq858xN60Xi+M="
 GQL_OPERATION_NAME = "graphqlSubscriptionChatTransportSubscription"
 
 CLIENT_CAPABILITIES_IDS = [4, 33, 22, 6, 16, 19, 20, 38]
+
+
+def _load_user_cfg() -> dict[str, Any]:
+    try:
+        import user_config as _uc
+
+        return _uc.load_effective_config(include_env=True)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _get_effective_user_agent() -> str:
+    cfg = _load_user_cfg()
+    ua = str(((cfg.get("network") or {}).get("user_agent")) or "").strip()
+    if ua and ua.lower() != "auto":
+        return ua
+    try:
+        import user_config as _uc
+
+        return _uc.default_platform_user_agent()
+    except Exception:  # noqa: BLE001
+        return USER_AGENT
+
+
+def _get_configured_proxy() -> str:
+    cfg = _load_user_cfg()
+    return str(((cfg.get("network") or {}).get("proxy")) or "").strip()
+
+
+def _get_effective_locale(state: dict[str, Any] | None = None) -> str:
+    cfg = _load_user_cfg()
+    loc = str(((cfg.get("network") or {}).get("locale")) or "").strip()
+    if loc and loc.lower() != "auto":
+        return loc
+    if isinstance(state, dict):
+        acct_loc = str(state.get("account_locale") or "").strip()
+        if acct_loc and re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", acct_loc):
+            return acct_loc
+    return "en-US"
+
+
+def _get_effective_timezone() -> str:
+    cfg = _load_user_cfg()
+    tz = str(((cfg.get("network") or {}).get("timezone")) or "").strip()
+    if tz and tz.lower() != "auto":
+        return tz
+    return DEFAULT_TIMEZONE
+
+
+def _get_effective_gql_signature(state: dict[str, Any] | None = None) -> str:
+    env_sig = os.environ.get("AGX_GQL_SIGNATURE", "").strip()
+    if env_sig:
+        return env_sig
+    cfg = _load_user_cfg()
+    try:
+        import user_config as _uc
+
+        raw_disk = _uc.load_raw_disk_config()
+        disk_sig = str(((raw_disk.get("protocol") or {}).get("gql_sub_signature")) or "").strip()
+        if disk_sig:
+            return disk_sig
+    except Exception:  # noqa: BLE001
+        pass
+    if isinstance(state, dict):
+        synced_sig = str(state.get("gql_sub_signature") or "").strip()
+        if synced_sig:
+            return synced_sig
+    return str(((cfg.get("protocol") or {}).get("gql_sub_signature")) or GQL_SUB_SIGNATURE)
+
+
+def _get_effective_gql_operation() -> str:
+    cfg = _load_user_cfg()
+    return str(((cfg.get("protocol") or {}).get("gql_operation_name")) or GQL_OPERATION_NAME)
+
+
+def _get_effective_capabilities_ids() -> list[int]:
+    cfg = _load_user_cfg()
+    ids = (cfg.get("protocol") or {}).get("client_capabilities_ids")
+    if isinstance(ids, list) and ids and all(isinstance(x, int) for x in ids):
+        return list(ids)
+    return list(CLIENT_CAPABILITIES_IDS)
+
+
+def _get_effective_default_bl() -> str:
+    cfg = _load_user_cfg()
+    return str(((cfg.get("protocol") or {}).get("default_bl")) or DEFAULT_BL)
+
+
+def _get_effective_connect_timeout() -> int:
+    cfg = _load_user_cfg()
+    val = ((cfg.get("network") or {}).get("connect_timeout"))
+    if isinstance(val, int) and val >= 1:
+        return val
+    return STREAM_CONNECT_TIMEOUT
+
+
+def _get_effective_stream_timeout() -> int:
+    cfg = _load_user_cfg()
+    val = ((cfg.get("network") or {}).get("stream_timeout"))
+    if isinstance(val, int) and val >= 1:
+        return val
+    return DEFAULT_STREAM_TIMEOUT
+
+
+def _get_effective_pa_host(state: dict[str, Any] | None = None) -> str:
+    cfg = _load_user_cfg()
+    override = str(((cfg.get("network") or {}).get("pa_host")) or "").strip().rstrip("/")
+    if override:
+        return override
+    if isinstance(state, dict):
+        st_pa = str(state.get("pa_host") or "").strip().rstrip("/")
+        if st_pa:
+            return st_pa
+    return DEFAULT_PA_HOST
 
 CORE_LOGIN_COOKIES = (
     "__Secure-1PSID",
@@ -192,6 +306,7 @@ FEATURE_MODE_MAP = {
     "remy": "FEATURE_MODE_REMY",
     "janus": "FEATURE_MODE_JANUS_REMY",
     "vesper": "FEATURE_MODE_VESPER",
+    "chat": "",
 }
 
 # 对齐 HvRw6c.js / vLefie.js lIb()
@@ -233,11 +348,11 @@ EFFORT_ENUM_TO_INT: dict[str, int] = {
 }
 
 BUILTIN_DEFAULTS: dict[str, str] = {
-    "model": "carbon",
+    "model": "auto-best",
     "mode_id": "",
-    "effort": "max",
+    "effort": "auto-best",
     "mode": "http",
-    "feature_mode": "remy",
+    "feature_mode": "auto",
     "routing_variant_id": "",
 }
 
@@ -531,18 +646,25 @@ def render_clean_text(text: str, palette: AnsiPalette) -> str:
 
 
 def _get_origin() -> str:
-    """返回上游 Gemini Web Origin（默认 https://gemini.google.com，可通过 AGX_ORIGIN 覆盖用于本地回路测试）。"""
+    """返回上游 Gemini Web Origin（默认 https://gemini.google.com，可通过 AGX_ORIGIN 或 config.json network.origin 覆盖）。"""
     override = os.environ.get("AGX_ORIGIN", "").strip().rstrip("/")
-    return override or ORIGIN
+    if override:
+        return override
+    cfg = _load_user_cfg()
+    cfg_origin = str(((cfg.get("network") or {}).get("origin")) or "").strip().rstrip("/")
+    return cfg_origin or ORIGIN
 
 
-def build_agent_page_url(authuser: str = "0") -> str:
-    """构造对应账号槽位的 /agent 页面 URL。"""
+def build_agent_page_url(authuser: str = "0", page_path: str = "/agent") -> str:
+    """构造对应账号槽位的 /agent 或 /app 页面 URL。"""
     base = _get_origin()
+    clean_path = "/" + str(page_path or "/agent").strip().lstrip("/")
+    if clean_path not in ("/agent", "/app"):
+        clean_path = "/agent"
     au = str(authuser or "0").strip()
     if au and au != "0" and au.isdigit():
-        return f"{base}/u/{au}/agent"
-    return f"{base}/agent"
+        return f"{base}/u/{au}{clean_path}"
+    return f"{base}{clean_path}"
 
 
 def normalize_rpc_prefix(raw_prefix: str) -> str:
@@ -891,7 +1013,7 @@ def _is_netscape_cookie_cols(cols: list[str]) -> bool:
 
 
 def extract_authuser_from_raw(raw: str) -> str | None:
-    """从输入（如 Copy as cURL / fetch / Request Headers）识别多账号槽位；默认 /agent 显式返回 '0'。"""
+    """从输入（如 Copy as cURL / fetch / Request Headers）识别显式的多账号槽位（如 /u/1/ 或 ?authuser=1）；未带槽位时返回 None 以便尊重 config.json auth.authuser。"""
     if not raw:
         return None
     m_path = re.search(r"https?://gemini\.google\.com/u/(\d+)/", raw, re.I)
@@ -900,8 +1022,6 @@ def extract_authuser_from_raw(raw: str) -> str | None:
     m_qs = re.search(r"[?&]authuser=(\d+)\b", raw, re.I)
     if m_qs:
         return m_qs.group(1)
-    if re.search(r"https?://gemini\.google\.com/(?!u/\d+/)", raw, re.I):
-        return "0"
     return None
 
 
@@ -1145,19 +1265,21 @@ def b64_std(raw: bytes) -> str:
 
 def build_ext_525001261(
     bl: str,
-    locale: str = "en-US",
-    timezone: str = DEFAULT_TIMEZONE,
+    locale: str = "",
+    timezone: str = "",
     mode_category_num: int = 1,
     thinking_level_num: int = 0,
     mode_id: str = "",
     routing_variant_id: str = "",
 ) -> str:
     """构造 x-goog-ext-525001261-bin（对齐 HvRw6c.js _.tIb）。"""
+    eff_locale = locale or _get_effective_locale()
+    eff_tz = timezone or _get_effective_timezone()
     raw = pv(1, 1)
     if mode_id:
         raw += ps(5, mode_id)
-    raw += ps(7, locale)
-    raw += pp(9, CLIENT_CAPABILITIES_IDS)
+    raw += ps(7, eff_locale)
+    raw += pp(9, _get_effective_capabilities_ids())
     if mode_category_num > 0:
         raw += pv(15, mode_category_num)
     if thinking_level_num > 0:
@@ -1166,15 +1288,15 @@ def build_ext_525001261(
     raw += pb(18, ps(1, bl))
     if routing_variant_id:
         raw += ps(26, routing_variant_id)
-    raw += ps(28, timezone)
+    raw += ps(28, eff_tz)
     return b64_std(raw)
 
 
 def build_ext_headers(
     bl: str,
     turn_id: str,
-    locale: str = "en-US",
-    timezone: str = DEFAULT_TIMEZONE,
+    locale: str = "",
+    timezone: str = "",
     mode_category_num: int = 1,
     thinking_level_num: int = 0,
     mode_id: str = "",
@@ -1197,15 +1319,16 @@ def build_ext_headers(
     }
 
 
-def compute_sapisidhash(cookies: dict[str, str], origin: str = ORIGIN) -> str:
+def compute_sapisidhash(cookies: dict[str, str], origin: str = "") -> str:
     """计算 SAPISIDHASH 三联签名，缺失 SAPISID 时自动回退到 __Secure-3PAPISID。"""
+    eff_origin = (origin or _get_origin()).rstrip("/")
     ts = int(time.time())
     s0 = cookies.get("SAPISID") or cookies.get("__Secure-3PAPISID", "")
     s1 = cookies.get("__Secure-1PAPISID", "")
     s3 = cookies.get("__Secure-3PAPISID", "")
 
     def sign(prefix: str, val: str) -> str:
-        digest = hashlib.sha1(f"{ts} {val} {origin}".encode("utf-8")).hexdigest()
+        digest = hashlib.sha1(f"{ts} {val} {eff_origin}".encode("utf-8")).hexdigest()
         return f"{prefix} {ts}_{digest}"
 
     parts = []
@@ -1233,19 +1356,30 @@ def _build_curl_config(
     url: str,
     method: str = "GET",
     headers: list[str] | None = None,
-    user_agent: str = USER_AGENT,
+    user_agent: str = "",
     body_file: str | None = None,
     follow_redirects: bool = False,
     include_headers: bool = False,
     connect_timeout: int | None = None,
     max_time: int | None = None,
     write_out: str | None = None,
+    https_only: bool = False,
+    max_redirs: int | None = None,
 ) -> str:
     """构造传递给系统 `curl -K` 的安全配置文本（避免 Cookie/XSRF/body 暴露在 ps aux 或触碰 ARG_MAX）。"""
+    eff_ua = user_agent or _get_effective_user_agent()
     lines = [
         f'url = "{_curl_cfg_escape(url)}"',
-        f'user-agent = "{_curl_cfg_escape(user_agent)}"',
+        f'user-agent = "{_curl_cfg_escape(eff_ua)}"',
     ]
+    proxy_url = _get_configured_proxy()
+    if proxy_url:
+        lines.append(f'proxy = "{_curl_cfg_escape(proxy_url)}"')
+    if https_only:
+        lines.append('proto = "=https"')
+        lines.append('proto-redir = "=https"')
+    if max_redirs is not None:
+        lines.append(f"max-redirs = {max(0, int(max_redirs))}")
     if method and method.upper() != "GET":
         lines.append(f'request = "{_curl_cfg_escape(method.upper())}"')
     if follow_redirects:
@@ -1285,6 +1419,8 @@ def run_curl_request(
     include_headers: bool = False,
     timeout: int = 30,
     with_meta: bool = False,
+    https_only: bool = False,
+    max_redirs: int | None = None,
 ) -> tuple[str, str, str]:
     """通过 `curl -K -` 执行请求，返回 (http_status, effective_url, body_text)。
 
@@ -1293,6 +1429,7 @@ def run_curl_request(
     status_marker = "\n__HTTP_STATUS__:"
     url_marker = "\n__EFFECTIVE_URL__:"
     write_out = f"{status_marker}%{{http_code}}{url_marker}%{{url_effective}}" if with_meta else None
+    conn_to = min(_get_effective_connect_timeout(), max(1, int(timeout)))
 
     with tempfile.TemporaryDirectory(prefix="agx_") as tmpdir:
         os.chmod(tmpdir, 0o700)
@@ -1308,8 +1445,11 @@ def run_curl_request(
             body_file=body_path,
             follow_redirects=follow_redirects,
             include_headers=include_headers,
+            connect_timeout=conn_to,
             max_time=timeout,
             write_out=write_out,
+            https_only=https_only,
+            max_redirs=max_redirs,
         )
         proc = subprocess.run(
             ["curl", "-sS", "-K", "-"],
@@ -1392,15 +1532,90 @@ def load_state() -> dict[str, Any]:
             return {}
 
 
+def pick_best_account_model(state: dict[str, Any] | None = None) -> tuple[str, str]:
+    """根据当前账号 otAQ7b 实时下发的 available_models 动态选择该账号订阅下的最优可用模型与思考强度。"""
+    st = state if isinstance(state, dict) else {}
+    avail = st.get("available_models")
+    if not isinstance(avail, list) or not avail:
+        return "auto", "auto"
+    tier_order: tuple[tuple[str, str, str], ...] = (
+        ("MODE_CATEGORY_ULTRA", "ultra", "max"),
+        ("MODE_CATEGORY_PRO", "pro", "max"),
+        ("MODE_CATEGORY_THINKING", "thinking", "high"),
+        ("MODE_CATEGORY_FAST_DYNAMIC_THINKING", "fast-dynamic", "high"),
+        ("MODE_CATEGORY_FLASH_PLUS", "flash-plus", "auto"),
+        ("MODE_CATEGORY_FAST", "fast", "auto"),
+        ("MODE_CATEGORY_FLASH_LITE", "flash-lite", "auto"),
+        ("MODE_CATEGORY_AUTO", "auto", "auto"),
+    )
+    for cat_enum, fallback_alias, rec_effort in tier_order:
+        for rec in avail:
+            if not isinstance(rec, dict):
+                continue
+            if str(rec.get("mode_category") or "").strip() == cat_enum:
+                aliases = model_short_aliases(rec)
+                chosen = aliases[0] if aliases else (str(rec.get("id") or "").strip() or fallback_alias)
+                return chosen, rec_effort
+    first = next((r for r in avail if isinstance(r, dict)), None)
+    if first:
+        aliases = model_short_aliases(first)
+        return (aliases[0] if aliases else (str(first.get("id") or "auto"))), "auto"
+    return "auto", "auto"
+
+
+def _normalize_feature_mode_key(raw_feature: str | None, state: dict[str, Any] | None = None) -> str:
+    val = str(raw_feature or "").strip().lower()
+    if val in ("standard", "none", "app", "web"):
+        return "chat"
+    if not val or val == "auto":
+        st = state if isinstance(state, dict) else {}
+        return "remy" if bool(st.get("agent_supported", True)) else "chat"
+    return val
+
+
 def get_effective_defaults(state: dict[str, Any]) -> dict[str, str]:
-    """合并内置默认配置与持久化的用户默认配置。"""
+    """合并内置自适应默认配置、`agx use` 状态、`config.json` 显式用户覆写与 `AGX_*` 环境变量。"""
     merged = dict(BUILTIN_DEFAULTS)
+
     saved = state.get("defaults")
     if isinstance(saved, dict):
         for key in BUILTIN_DEFAULTS:
             if key in saved and isinstance(saved[key], str):
                 if key in ("mode_id", "routing_variant_id") or saved[key] != "":
                     merged[key] = saved[key]
+
+    try:
+        import user_config as _uc
+
+        raw_disk = _uc.load_raw_disk_config()
+        disk_defs = raw_disk.get("defaults") if isinstance(raw_disk.get("defaults"), dict) else {}
+    except Exception:  # noqa: BLE001
+        disk_defs = {}
+    for key in BUILTIN_DEFAULTS:
+        if key in disk_defs and isinstance(disk_defs[key], str):
+            if key in ("mode_id", "routing_variant_id") or disk_defs[key] != "":
+                merged[key] = disk_defs[key]
+
+    env_map = (
+        ("AGX_DEFAULT_MODEL", "model"),
+        ("AGX_DEFAULT_MODE_ID", "mode_id"),
+        ("AGX_DEFAULT_EFFORT", "effort"),
+        ("AGX_DEFAULT_TRANSPORT", "mode"),
+        ("AGX_FEATURE_MODE", "feature_mode"),
+    )
+    for env_k, key in env_map:
+        ev = os.environ.get(env_k, "").strip()
+        if ev:
+            merged[key] = ev
+
+    best_m, best_e = pick_best_account_model(state)
+    if merged["model"].strip().lower() in ("", "auto-best", "best"):
+        merged["model"] = best_m
+    if merged["effort"].strip().lower() in ("", "auto-best", "best"):
+        merged["effort"] = best_e
+    merged["feature_mode"] = _normalize_feature_mode_key(merged["feature_mode"], state)
+    if merged["feature_mode"] not in FEATURE_MODE_MAP:
+        merged["feature_mode"] = "remy" if bool(state.get("agent_supported", True)) else "chat"
     return merged
 
 
@@ -1505,13 +1720,19 @@ def call_batchexecute(
     snlm0e: str = "",
     rpc_prefix: str = DEFAULT_RPC_PREFIX,
     timeout: int = 20,
+    source_path: str = "/agent",
 ) -> tuple[str, list[list[Any]]]:
     """调用 batchexecute 并解析 wrb.fr / er 响应行。"""
     batchexecute_url = build_rpc_endpoints(rpc_prefix)["batchexecute_url"]
     reqid = str(int(time.time() * 1000) % 900000 + 100000)
+    eff_bl = bl or _get_effective_default_bl()
+    eff_origin = _get_origin()
+    clean_sp = "/" + str(source_path or "/agent").strip().lstrip("/")
+    if clean_sp not in ("/agent", "/app"):
+        clean_sp = "/agent"
     url = (
         f"{batchexecute_url}?rpcids={urllib.parse.quote(rpc_id, safe='')}"
-        f"&source-path=/agent&bl={urllib.parse.quote(bl or DEFAULT_BL, safe='')}"
+        f"&source-path={urllib.parse.quote(clean_sp, safe='/')}&bl={urllib.parse.quote(eff_bl, safe='')}"
         f"&hl=en-US&_reqid={reqid}&rt=c"
     )
     if f_sid:
@@ -1524,8 +1745,8 @@ def call_batchexecute(
     encoded_body = urllib.parse.urlencode(form_fields)
 
     headers = [
-        f"Origin: {ORIGIN}",
-        f"Referer: {ORIGIN}/agent",
+        f"Origin: {eff_origin}",
+        f"Referer: {eff_origin}{clean_sp}",
         "X-Same-Domain: 1",
         "Content-Type: application/x-www-form-urlencoded;charset=UTF-8",
     ]
@@ -1563,6 +1784,7 @@ def fetch_available_models(
     f_sid: str = "",
     snlm0e: str = "",
     rpc_prefix: str = DEFAULT_RPC_PREFIX,
+    source_path: str = "/agent",
 ) -> list[dict[str, str]]:
     """通过 batchexecute otAQ7b (GetUserStatus) 拉取当前账号实时可用模型列表（含 item[17] modeCategory）。"""
     try:
@@ -1575,6 +1797,7 @@ def fetch_available_models(
             snlm0e=snlm0e,
             rpc_prefix=rpc_prefix,
             timeout=20,
+            source_path=source_path,
         )
     except Exception:
         return []
@@ -1662,6 +1885,9 @@ def model_short_aliases(rec: dict[str, Any]) -> list[str]:
             hyphen = re.sub(r"[\s_]+", "-", source.lower())
             if hyphen not in aliases:
                 aliases.append(hyphen)
+            alnum_hyphen = re.sub(r"[^a-z0-9]+", "-", source.lower()).strip("-")
+            if alnum_hyphen and alnum_hyphen not in aliases:
+                aliases.append(alnum_hyphen)
 
     for alias, (enum_name, _) in MODE_CATEGORY_SPECS.items():
         if enum_name == cat and alias not in aliases:
@@ -1701,12 +1927,39 @@ def resolve_model_spec(
 ) -> tuple[str, int, str]:
     """将模型别名、真实代号（如 carbon/neon/hydrogen）、枚举名、或 16 位 hex ID 解析为 (类别枚举, 类别整数, modeId)。"""
     raw = (model_input or "").strip()
+    if raw.lower() in ("auto-best", "best"):
+        raw, _ = pick_best_account_model(state)
     override_id = (mode_id_override or "").strip()
     if override_id.lower() in ("auto", "none", "clear"):
         override_id = ""
     avail = state.get("available_models", [])
     if not isinstance(avail, list):
         avail = []
+
+    def _auto_downgrade_if_unavailable(cat_enum: str, cat_num: int, resolved_id: str) -> tuple[str, int, str]:
+        """当账号已登录且拥有实时模型列表，但并不具备所请求的高阶订阅档位（如非 Ultra 账号请求 carbon/ultra）时，自动平滑适配到该账号最高可用档位。"""
+        if override_id or resolved_id or not avail or not bool(state.get("logged_in")):
+            return cat_enum, cat_num, resolved_id
+        if cat_enum in ("", "MODE_CATEGORY_AUTO", "MODE_CATEGORY_UNSPECIFIED"):
+            return cat_enum, cat_num, resolved_id
+        has_cat = any(isinstance(m, dict) and str(m.get("mode_category") or "").strip() == cat_enum for m in avail)
+        if has_cat:
+            return cat_enum, cat_num, resolved_id
+        cfg = _load_user_cfg()
+        allow_dg = bool(((cfg.get("defaults") or {}).get("auto_downgrade_model", True)))
+        if not allow_dg:
+            return cat_enum, cat_num, resolved_id
+        best_alias, _ = pick_best_account_model(state)
+        if best_alias and best_alias.lower() != raw.lower():
+            for m in avail:
+                if not isinstance(m, dict):
+                    continue
+                if best_alias in model_short_aliases(m) or str(m.get("id") or "") == best_alias:
+                    m_id = str(m.get("id") or "").strip()
+                    m_cat = str(m.get("mode_category") or "").strip()
+                    m_num = MODE_CATEGORY_ENUM_TO_INT.get(m_cat, 0)
+                    return m_cat, m_num, m_id
+        return cat_enum, cat_num, resolved_id
 
     def match_available_id(target_title_key: str, target_cat_enum: str = "") -> str:
         # 优先按 otAQ7b item[17] 下发的 mode_category 唯一匹配，再按 title/description 唯一匹配
@@ -1747,13 +2000,13 @@ def resolve_model_spec(
     if lower_key in MODE_CATEGORY_SPECS:
         cat_enum, cat_num = MODE_CATEGORY_SPECS[lower_key]
         resolved_id = override_id or match_available_id(lower_key, cat_enum)
-        return cat_enum, cat_num, resolved_id
+        return _auto_downgrade_if_unavailable(cat_enum, cat_num, resolved_id)
 
     if upper_key in MODE_CATEGORY_ENUM_TO_INT:
         cat_num = MODE_CATEGORY_ENUM_TO_INT[upper_key]
         short = upper_key.removeprefix("MODE_CATEGORY_").lower().replace("_", "-")
         resolved_id = override_id or match_available_id(short, upper_key)
-        return upper_key, cat_num, resolved_id
+        return _auto_downgrade_if_unavailable(upper_key, cat_num, resolved_id)
 
     if re.fullmatch(r"[0-9a-fA-F]{16}", raw):
         norm_id = override_id or raw.lower()
@@ -1779,6 +2032,7 @@ def resolve_model_spec(
             return item_cat, MODE_CATEGORY_ENUM_TO_INT[item_cat], matched_id
         return "", 0, matched_id
 
+    alnum_key = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")
     exact_matches = [
         item
         for item in avail
@@ -1786,6 +2040,8 @@ def resolve_model_spec(
         and (
             re.sub(r"[\s_]+", "-", str(item.get("title", "")).strip().lower()) == lower_key
             or re.sub(r"[\s_]+", "-", str(item.get("description", "")).strip().lower()) == lower_key
+            or (alnum_key and re.sub(r"[^a-z0-9]+", "-", str(item.get("title", "")).strip().lower()).strip("-") == alnum_key)
+            or (alnum_key and re.sub(r"[^a-z0-9]+", "-", str(item.get("description", "")).strip().lower()).strip("-") == alnum_key)
         )
     ]
     if len(exact_matches) == 1:
@@ -1816,7 +2072,7 @@ def resolve_model_spec(
     }.get(lower_key)
     if fallback_cat and fallback_cat in MODE_CATEGORY_SPECS:
         cat_enum, cat_num = MODE_CATEGORY_SPECS[fallback_cat]
-        return cat_enum, cat_num, override_id
+        return _auto_downgrade_if_unavailable(cat_enum, cat_num, override_id)
 
     avail_hints = [
         model_display_name_from_record(m)
@@ -1871,40 +2127,77 @@ def perform_sync(
     cookies = cookie_to_dict(cookie_str)
     health = check_cookie_health(cookies)
     prev = load_state()
-    target_authuser = (
-        str(authuser_override).strip()
-        if authuser_override is not None and str(authuser_override).strip()
-        else str(prev.get("authuser", "0") or "0")
-    )
-    page_url = build_agent_page_url(target_authuser)
+    ucfg = _load_user_cfg()
+    auth_cfg = ucfg.get("auth") if isinstance(ucfg.get("auth"), dict) else {}
+    proto_cfg = ucfg.get("protocol") if isinstance(ucfg.get("protocol"), dict) else {}
+
+    cfg_authuser = str(auth_cfg.get("authuser") or "auto").strip()
+    if authuser_override is not None and str(authuser_override).strip() and str(authuser_override).strip().lower() != "auto":
+        target_authuser = str(authuser_override).strip()
+    elif cfg_authuser and cfg_authuser.lower() != "auto":
+        target_authuser = cfg_authuser
+    else:
+        target_authuser = str(prev.get("authuser", "0") or "0")
+
+    cfg_page_path = str(auth_cfg.get("page_path") or "auto").strip().lower()
+    if cfg_page_path in ("/app", "app"):
+        candidate_paths = ["/app"]
+    elif cfg_page_path in ("/agent", "agent"):
+        candidate_paths = ["/agent"]
+    else:
+        candidate_paths = ["/agent", "/app"]
 
     page_headers: list[str] = []
     if cookie_str:
         page_headers.append(f"Cookie: {cookie_str}")
 
-    if not quiet:
-        print(pal.meta(f"[1/3] 正在抓取页面配置 ({page_url})..."), flush=True)
-    page_status, effective_url, html = run_curl_request(
-        url=page_url,
-        method="GET",
-        headers=page_headers,
-        follow_redirects=True,
-        timeout=30,
-        with_meta=True,
-    )
-    if page_status and page_status not in ("200", "302"):
-        raise RuntimeError(f"请求 {page_url} 返回异常 HTTP {page_status}")
-    if effective_url:
-        eff_host = urllib.parse.urlparse(effective_url).netloc.lower()
-        expected_host = urllib.parse.urlparse(_get_origin()).netloc.lower()
-        if eff_host and eff_host not in (expected_host, "gemini.google.com"):
-            raise RuntimeError(
-                f"请求 {page_url} 被重定向至 {eff_host}（通常是 Cookie 已失效、需要重新登录或触发 Google 校验页），"
-                "请在浏览器重新确认已登录 https://gemini.google.com/agent 后再运行 `agx login`。"
-            )
-    wiz = parse_wiz_global_data(html)
+    wiz: dict[str, Any] | None = None
+    html = ""
+    chosen_page_path = candidate_paths[0]
+    agent_supported = chosen_page_path == "/agent"
 
-    rpc_prefix = normalize_rpc_prefix(str(wiz.get("eptZe") or wiz.get("Im6cmf") or DEFAULT_RPC_PREFIX))
+    for idx_p, cand_path in enumerate(candidate_paths):
+        page_url = build_agent_page_url(target_authuser, cand_path)
+        if not quiet:
+            print(pal.meta(f"[1/3] 正在抓取页面配置 ({page_url})..."), flush=True)
+        page_status, eff_u, raw_html = run_curl_request(
+            url=page_url,
+            method="GET",
+            headers=page_headers,
+            follow_redirects=True,
+            timeout=30,
+            with_meta=True,
+        )
+        if eff_u:
+            eff_host = urllib.parse.urlparse(eff_u).netloc.lower()
+            expected_host = urllib.parse.urlparse(_get_origin()).netloc.lower()
+            if eff_host and eff_host not in (expected_host, "gemini.google.com"):
+                raise RuntimeError(
+                    f"请求 {page_url} 被重定向至 {eff_host}（通常是 Cookie 已失效、需要重新登录或触发 Google 校验页），"
+                    "请在浏览器重新确认已登录 https://gemini.google.com 后再运行 `agx login`。"
+                )
+        if page_status and page_status not in ("200", "302"):
+            if idx_p + 1 < len(candidate_paths) and page_status in ("403", "404"):
+                continue
+            raise RuntimeError(f"请求 {page_url} 返回异常 HTTP {page_status}")
+        try:
+            wiz = parse_wiz_global_data(raw_html)
+            html = raw_html
+            chosen_page_path = cand_path
+            eff_path = urllib.parse.urlparse(eff_u).path.lower() if eff_u else cand_path
+            if cand_path == "/app" or (cand_path == "/agent" and eff_path.endswith("/app")):
+                agent_supported = False
+            else:
+                agent_supported = True
+            break
+        except ValueError:
+            if idx_p + 1 < len(candidate_paths):
+                continue
+            raise
+
+    assert wiz is not None
+    cfg_rpc_prefix = str(proto_cfg.get("rpc_prefix") or "").strip()
+    rpc_prefix = normalize_rpc_prefix(cfg_rpc_prefix or str(wiz.get("eptZe") or wiz.get("Im6cmf") or DEFAULT_RPC_PREFIX))
 
     if not quiet:
         print(pal.meta(f"[2/3] 正在获取 GraphQL XSRF 令牌 ({rpc_prefix}/graphql/xsrfToken)..."), flush=True)
@@ -1916,8 +2209,21 @@ def perform_sync(
     authuser_raw = str(wiz.get("QrtxK", "") or "").strip()
     authuser = authuser_raw if authuser_raw else target_authuser
     logged_in = bool(snlm0e or graphql_xsrf or email or gaia_id)
-    bl = str(wiz.get("cfb2h") or DEFAULT_BL)
+    bl = str(wiz.get("cfb2h") or _get_effective_default_bl())
     f_sid = str(wiz.get("FdrFJe") or "")
+
+    html_lang_m = re.search(r'<html[^>]*\blang=["\']([A-Za-z0-9_-]{2,16})["\']', html, re.I)
+    account_locale = str(wiz.get("TuX5cc") or (html_lang_m.group(1) if html_lang_m else "") or "").strip()
+    sig_m = re.search(
+        r'graphqlSubscriptionChatTransportSubscription["\']\s*[,:]\s*["\']([A-Za-z0-9+/=_-]{24,80})["\']',
+        html,
+    )
+    detected_gql_sig = sig_m.group(1) if sig_m else ""
+
+    flags_dict = extract_flags(wiz)
+    if str(flags_dict.get("45829880") or "").strip().lower() in ("false", "0"):
+        agent_supported = False
+    eff_page_path = "/app" if not agent_supported else chosen_page_path
 
     if not quiet:
         print(pal.meta("[3/3] 正在拉取当前账号实时可用模型 (otAQ7b)..."), flush=True)
@@ -1927,6 +2233,7 @@ def perform_sync(
         f_sid=f_sid,
         snlm0e=snlm0e,
         rpc_prefix=rpc_prefix,
+        source_path=eff_page_path,
     )
 
     state: dict[str, Any] = {
@@ -1940,19 +2247,23 @@ def perform_sync(
         "snlm0e": snlm0e,
         "server_token": str(wiz.get("PI9WOb") or ""),
         "authuser": authuser,
+        "page_path": eff_page_path,
+        "agent_supported": agent_supported,
+        "account_locale": account_locale,
         "rpc_prefix": rpc_prefix,
-        "pa_host": str(wiz.get("GK6dn") or DEFAULT_PA_HOST).rstrip("/"),
+        "pa_host": str(wiz.get("GK6dn") or _get_effective_pa_host()).rstrip("/"),
         "graphql_xsrf": graphql_xsrf,
-        "flags": extract_flags(wiz),
+        "flags": flags_dict,
         "cookie_health": health,
         "available_models": available_models,
     }
+    if detected_gql_sig:
+        state["gql_sub_signature"] = detected_gql_sig
     with _state_flock():
         latest_prev = load_state() or prev
-        if "last_conversation" in latest_prev:
-            state["last_conversation"] = latest_prev["last_conversation"]
-        if "defaults" in latest_prev:
-            state["defaults"] = latest_prev["defaults"]
+        for keep_key in ("last_conversation", "defaults", "cookie_source"):
+            if keep_key in latest_prev:
+                state[keep_key] = latest_prev[keep_key]
         save_state(state)
         save_env_file(state)
     if not quiet:
@@ -2095,8 +2406,17 @@ def build_graphql_payloads(
         mode_id_arg = ""
 
     mode_cat_enum, mode_cat_num, mode_id = resolve_model_spec(model_arg, mode_id_arg, state)
-    thinking_enum, thinking_num = resolve_effort_spec(effort_arg)
-    feature_enum = FEATURE_MODE_MAP[feature_key]
+    eff_effort_arg = (
+        pick_best_account_model(state)[1]
+        if str(effort_arg or "").strip().lower() in ("auto-best", "best")
+        else effort_arg
+    )
+    thinking_enum, thinking_num = resolve_effort_spec(eff_effort_arg)
+    norm_feature_key = _normalize_feature_mode_key(feature_key, state)
+    if norm_feature_key not in FEATURE_MODE_MAP:
+        norm_feature_key = "remy" if bool(state.get("agent_supported", True)) else "chat"
+    feature_enum = FEATURE_MODE_MAP[norm_feature_key]
+    is_agent_chat = bool(feature_enum)
 
     identifiers = build_identifiers(args, state)
     req_obj: dict[str, Any] = {
@@ -2104,11 +2424,12 @@ def build_graphql_payloads(
         "enableTokenStreaming": True,
         "disableQuiz": False,
         "clientCapabilities": ["AST", "MULTI_MODE_PICKER"],
-        "isAgentChat": True,
-        "userSelectedFeatureMode": feature_enum,
+        "isAgentChat": is_agent_chat,
         "clientTurnId": turn_id,
         "identifiers": identifiers,
     }
+    if feature_enum:
+        req_obj["userSelectedFeatureMode"] = feature_enum
     if mode_id:
         req_obj["requestedModeId"] = mode_id
     if mode_cat_enum and mode_cat_enum != "MODE_CATEGORY_UNSPECIFIED":
@@ -2129,11 +2450,11 @@ def build_graphql_payloads(
         "mode_cat_num": mode_cat_num,
         "mode_id": mode_id,
         "model_display": format_model_display(mode_cat_enum, mode_id, state),
-        "effort_input": effort_arg,
+        "effort_input": eff_effort_arg,
         "thinking_enum": thinking_enum,
         "thinking_num": thinking_num,
         "routing_variant_id": routing_variant_id,
-        "feature_enum": feature_enum,
+        "feature_enum": feature_enum or "STANDARD_WEB_CHAT",
     }
     return req_obj, variables, meta
 
@@ -3462,12 +3783,14 @@ def _finalize_chat_turn(
     """统一收尾单轮对话输出（兼容经典详细摘要与交互式紧凑底栏）。"""
     elapsed = max(0.0, time.monotonic() - turn_t0)
 
+    eff_to = max(1, int(getattr(args, "timeout", None) or _get_effective_stream_timeout()))
+
     def _hydrate(s: dict[str, Any]) -> dict[str, Any]:
         try:
             import interactive_support as _isup
 
             poll_budget = (
-                float(min(max(30, int(getattr(args, "timeout", DEFAULT_STREAM_TIMEOUT) or DEFAULT_STREAM_TIMEOUT)), 600))
+                float(min(max(30, eff_to), 600))
                 if (not timed_out and (not http_status or http_status == "200"))
                 else 0.0
             )
@@ -3488,14 +3811,14 @@ def _finalize_chat_turn(
             if channel_label == "http":
                 print(f"{pal.meta('HTTP 状态:')} {pal.error(http_status or '(无)')}")
                 if timed_out:
-                    print(f"请求超过 {args.timeout}s 超时且未收到有效 JSON 帧。", file=sys.stderr)
+                    print(f"请求超过 {eff_to}s 超时且未收到有效 JSON 帧。", file=sys.stderr)
                 if stderr_text:
                     print(f"curl 诊断: {stderr_text}", file=sys.stderr)
                 if raw_preview.strip():
                     print(f"未解析到有效 JSON 帧，原始响应片段: {raw_preview[:400]}")
             else:
                 if timed_out:
-                    print(f"WebChannel 请求超过 {args.timeout}s 超时且未收到事件载荷。", file=sys.stderr)
+                    print(f"WebChannel 请求超过 {eff_to}s 超时且未收到事件载荷。", file=sys.stderr)
                 print(f"未捕获到事件载荷，原始下行片段: {raw_preview[:400]}")
             if result_out is not None:
                 result_out.update({"summary": {}, "meta": meta, "elapsed": elapsed, "failed": True})
@@ -3525,7 +3848,7 @@ def _finalize_chat_turn(
             result_out.update({"summary": summary, "meta": meta, "elapsed": elapsed, "failed": failed, "telemetry": tel})
         if timed_out:
             label = "流式连接" if channel_label == "http" else "WebChannel 流式连接"
-            print(f"警告: {label}达到 {args.timeout}s 超时限制，上方为已捕获的部分结果。", file=sys.stderr)
+            print(f"警告: {label}达到 {eff_to}s 超时限制，上方为已捕获的部分结果。", file=sys.stderr)
             return 1
         return 1 if failed else 0
 
@@ -3541,7 +3864,7 @@ def _finalize_chat_turn(
             if raw_preview.strip():
                 print(pal.meta(f"  下行片段: {raw_preview[:240]}"))
         if timed_out:
-            print(pal.warn(f"  ⚠ 请求超过 {args.timeout}s 超时"))
+            print(pal.warn(f"  ⚠ 请求超过 {eff_to}s 超时"))
         foot = f"{meta['model_display']} · {meta.get('effort_input') or 'auto'} · {elapsed:.1f}s"
         print(f"  {pal.error('✗')} {pal.meta(foot)}\n")
         if result_out is not None:
@@ -3605,7 +3928,7 @@ def _finalize_chat_turn(
     mark = pal.error("✗") if failed else pal.ok("✓")
     print(f"  {mark} {pal.meta(' · '.join(foot_parts))}")
     if timed_out:
-        print(pal.warn(f"  ⚠ 流式连接达到 {args.timeout}s 超时限制，上方为已捕获的部分结果"), flush=True)
+        print(pal.warn(f"  ⚠ 流式连接达到 {eff_to}s 超时限制，上方为已捕获的部分结果"), flush=True)
     print("")
 
     if result_out is not None:
@@ -3615,11 +3938,12 @@ def _finalize_chat_turn(
 
 def format_safe_http_curl(gql_sub_url: str, body: str, ext_525001261: str) -> str:
     """生成带占位符的可复制安全版方案 A curl 命令。"""
+    eff_origin = _get_origin()
     return (
         f'curl -sS -N -X POST "{gql_sub_url}" \\\n'
         '  -H "Cookie: ${GEMINI_COOKIE}" \\\n'
-        f'  -H "Origin: {ORIGIN}" \\\n'
-        f'  -H "Referer: {ORIGIN}/" \\\n'
+        f'  -H "Origin: {eff_origin}" \\\n'
+        f'  -H "Referer: {eff_origin}/" \\\n'
         '  -H "Content-Type: application/json" \\\n'
         '  -H "Accept: application/json" \\\n'
         '  -H "X-Framework-XSRF-Token: ${GEMINI_XSRF}" \\\n'
@@ -3679,9 +4003,9 @@ def _stream_http_subscription(
 ) -> tuple[str, str, list[dict[str, Any]], bool, str, bool]:
     """流式读取方案 A HTTP 订阅响应（滑动空闲看门狗：只要持续收到思考或正文帧即自动续期，不误杀长程 Deep Think）。"""
     marker = "\n__HTTP_STATUS__:"
-    idle_timeout = max(1, int(timeout or DEFAULT_STREAM_TIMEOUT))
+    idle_timeout = max(1, int(timeout or _get_effective_stream_timeout()))
     curl_max_time = max(idle_timeout * 4, MAX_STREAM_WALL_TIME)
-    conn_to = min(STREAM_CONNECT_TIMEOUT, idle_timeout)
+    conn_to = min(_get_effective_connect_timeout(), idle_timeout)
     with tempfile.TemporaryDirectory(prefix="agx_sub_") as tmpdir:
         os.chmod(tmpdir, 0o700)
         tdir = Path(tmpdir)
@@ -3795,15 +4119,16 @@ def chat_http_mode(
     turn_id = str(uuid.uuid4())
     _, variables, meta = build_graphql_payloads(prompt, turn_id, args, state)
     body = json.dumps(
-        {"querySignature": GQL_SUB_SIGNATURE, "variables": variables},
+        {"querySignature": _get_effective_gql_signature(state), "variables": variables},
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    bl = str(state.get("bl") or DEFAULT_BL)
+    bl = str(state.get("bl") or _get_effective_default_bl())
     rpc_prefix = normalize_rpc_prefix(str(state.get("rpc_prefix", DEFAULT_RPC_PREFIX)))
     gql_sub_url = build_rpc_endpoints(rpc_prefix)["gql_sub_url"]
     ext_525001261 = build_ext_525001261(
         bl=bl,
+        locale=_get_effective_locale(state),
         mode_category_num=meta["mode_cat_num"],
         thinking_level_num=meta["thinking_num"],
         mode_id=meta["mode_id"],
@@ -3846,9 +4171,10 @@ def chat_http_mode(
         print("")
 
     def _build_headers(token: str) -> list[str]:
+        eff_origin = _get_origin()
         hdrs = [
-            f"Origin: {ORIGIN}",
-            f"Referer: {ORIGIN}/",
+            f"Origin: {eff_origin}",
+            f"Referer: {eff_origin}/",
             "Content-Type: application/json",
             "Accept: application/json",
             f"X-Framework-XSRF-Token: {token}",
@@ -3973,11 +4299,11 @@ def chat_webchannel_mode(
     """方案 B：通过 BG3 WebChannel JSON (/v1/executeGraphqlStream) 三步双工发起对话。"""
     turn_t0 = time.monotonic()
     cookies = cookie_to_dict(cookie_str)
-    bl = str(state.get("bl") or DEFAULT_BL)
+    bl = str(state.get("bl") or _get_effective_default_bl())
     api_key = str(state.get("api_key") or DEFAULT_API_KEY)
     server_token = str(state.get("server_token") or "")
     authuser = str(state.get("authuser") or "0")
-    pa_host = str(state.get("pa_host") or DEFAULT_PA_HOST).rstrip("/")
+    pa_host = _get_effective_pa_host(state)
     endpoint = f"{pa_host}/v1/executeGraphqlStream"
     authuser_qs = f"&authuser={urllib.parse.quote(authuser, safe='')}" if authuser != "0" else ""
 
@@ -3986,9 +4312,11 @@ def chat_webchannel_mode(
     effective_thinking = thinking_mode or ("expanded" if getattr(args, "show_thoughts", False) else ("compact" if interactive else ""))
     turn_id = str(uuid.uuid4())
     req_obj, variables, meta = build_graphql_payloads(prompt, turn_id, args, state)
+    eff_locale = _get_effective_locale(state)
     ext_headers = build_ext_headers(
         bl=bl,
         turn_id=turn_id,
+        locale=eff_locale,
         mode_category_num=meta["mode_cat_num"],
         thinking_level_num=meta["thinking_num"],
         mode_id=meta["mode_id"],
@@ -4020,7 +4348,7 @@ def chat_webchannel_mode(
     encoded_init_hdrs = urllib.parse.quote("".join(f"{line}\r\n" for line in init_hdr_lines), safe="")
 
     client_metadata: dict[str, Any] = {
-        "locale": "en-US",
+        "locale": eff_locale,
         "requestSource": "SOURCE_UNSPECIFIED",
         "turnId": turn_id,
     }
@@ -4049,8 +4377,8 @@ def chat_webchannel_mode(
         {
             "start": {
                 "subscriptionId": "1",
-                "persistedQueryId": GQL_SUB_SIGNATURE,
-                "operationName": GQL_OPERATION_NAME,
+                "persistedQueryId": _get_effective_gql_signature(state),
+                "operationName": _get_effective_gql_operation(),
                 "variablesJson": json.dumps(variables, ensure_ascii=False, separators=(",", ":")),
             }
         },
@@ -4072,9 +4400,10 @@ def chat_webchannel_mode(
         )
         print("")
 
+    eff_origin = _get_origin()
     base_headers = [
-        f"Origin: {ORIGIN}",
-        f"Referer: {ORIGIN}/",
+        f"Origin: {eff_origin}",
+        f"Referer: {eff_origin}/",
     ]
     if cookie_str:
         base_headers.append(f"Cookie: {cookie_str}")
@@ -4174,12 +4503,12 @@ def chat_webchannel_mode(
 
         with tempfile.TemporaryDirectory(prefix="agx_wc_") as tmpdir:
             os.chmod(tmpdir, 0o700)
-            wc_idle_to = max(1, int(args.timeout or DEFAULT_STREAM_TIMEOUT))
+            wc_idle_to = max(1, int(args.timeout or _get_effective_stream_timeout()))
             back_cfg = _build_curl_config(
                 url=back_url,
                 method="GET",
                 headers=base_headers,
-                connect_timeout=min(STREAM_CONNECT_TIMEOUT, wc_idle_to),
+                connect_timeout=min(_get_effective_connect_timeout(), wc_idle_to),
                 max_time=max(wc_idle_to * 4, MAX_STREAM_WALL_TIME),
             )
             back_cfg_path = _write_temp_secret_bytes(Path(tmpdir), "back.cfg", back_cfg.encode("utf-8"))
@@ -4378,9 +4707,9 @@ def _stream_http_raw_callback(
 ) -> tuple[str, str, list[dict[str, Any]], bool, str, bool]:
     """静默、可取消、滑动空闲看门狗驱动的方案 A HTTP 订阅流（活跃思考或流式输出期间自动续期）。"""
     marker = "\n__HTTP_STATUS__:"
-    idle_timeout = max(1, int(timeout or DEFAULT_STREAM_TIMEOUT))
+    idle_timeout = max(1, int(timeout or _get_effective_stream_timeout()))
     curl_max_time = max(idle_timeout * 4, MAX_STREAM_WALL_TIME)
-    conn_to = min(STREAM_CONNECT_TIMEOUT, idle_timeout)
+    conn_to = min(_get_effective_connect_timeout(), idle_timeout)
     with tempfile.TemporaryDirectory(prefix="agx_stream_") as tmpdir:
         os.chmod(tmpdir, 0o700)
         tdir = Path(tmpdir)
@@ -4514,7 +4843,7 @@ def stream_gemini_turn(
     parent_request_id: str = "",
     parent_response_id: str = "",
     dm: bool = False,
-    timeout: int = DEFAULT_STREAM_TIMEOUT,
+    timeout: int | None = None,
     allow_unauth: bool = False,
     persist_conversation: bool = True,
     on_frame: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
@@ -4524,6 +4853,7 @@ def stream_gemini_turn(
 ) -> dict[str, Any]:
     """统一、无 stdout 副作用、支持取消与并发的 BG3 流式核心引擎（供 TUI 与 Vertex AI 网关共用）。"""
     turn_t0 = time.monotonic()
+    eff_stream_to = max(1, int(timeout or _get_effective_stream_timeout()))
     speed_tracker = StreamSpeedTracker(turn_t0)
 
     def _tracked_on_frame(snap: dict[str, Any], raw_ev: dict[str, Any]) -> None:
@@ -4554,18 +4884,20 @@ def stream_gemini_turn(
     if on_event is not None:
         on_event("meta", meta)
 
-    bl = str(local_state.get("bl") or DEFAULT_BL)
+    bl = str(local_state.get("bl") or _get_effective_default_bl())
     rpc_prefix = normalize_rpc_prefix(str(local_state.get("rpc_prefix", DEFAULT_RPC_PREFIX)))
+    eff_locale = _get_effective_locale(local_state)
 
     if channel == "http":
         body = json.dumps(
-            {"querySignature": GQL_SUB_SIGNATURE, "variables": variables},
+            {"querySignature": _get_effective_gql_signature(local_state), "variables": variables},
             ensure_ascii=False,
             separators=(",", ":"),
         )
         gql_sub_url = build_rpc_endpoints(rpc_prefix)["gql_sub_url"]
         ext_525001261 = build_ext_525001261(
             bl=bl,
+            locale=eff_locale,
             mode_category_num=meta["mode_cat_num"],
             thinking_level_num=meta["thinking_num"],
             mode_id=meta["mode_id"],
@@ -4579,9 +4911,10 @@ def stream_gemini_turn(
                 on_event("xsrf_refreshed", xsrf)
 
         def _build_headers(token: str) -> list[str]:
+            eff_origin = _get_origin()
             hdrs = [
-                f"Origin: {ORIGIN}",
-                f"Referer: {ORIGIN}/",
+                f"Origin: {eff_origin}",
+                f"Referer: {eff_origin}/",
                 "Content-Type: application/json",
                 "Accept: application/json",
                 f"X-Framework-XSRF-Token: {token}",
@@ -4595,7 +4928,7 @@ def stream_gemini_turn(
             url=gql_sub_url,
             headers=_build_headers(xsrf),
             body=body,
-            timeout=timeout,
+            timeout=eff_stream_to,
             on_frame=_tracked_on_frame,
             cancel_event=cancel_event,
         )
@@ -4610,7 +4943,7 @@ def stream_gemini_turn(
                     url=gql_sub_url,
                     headers=_build_headers(new_xsrf),
                     body=body,
-                    timeout=timeout,
+                    timeout=eff_stream_to,
                     on_frame=_tracked_on_frame,
                     cancel_event=cancel_event,
                 )
@@ -4621,7 +4954,7 @@ def stream_gemini_turn(
                 import interactive_support as _isup
 
                 poll_budget = (
-                    float(min(max(30, int(timeout or DEFAULT_STREAM_TIMEOUT)), 600))
+                    float(min(max(30, eff_stream_to), 600))
                     if (http_status == "200" and not timed_out)
                     else 0.0
                 )
@@ -4713,13 +5046,14 @@ def stream_gemini_turn(
     api_key = str(local_state.get("api_key") or DEFAULT_API_KEY)
     server_token = str(local_state.get("server_token") or "")
     authuser = str(local_state.get("authuser") or "0")
-    pa_host = str(local_state.get("pa_host") or DEFAULT_PA_HOST).rstrip("/")
+    pa_host = _get_effective_pa_host(local_state)
     endpoint = f"{pa_host}/v1/executeGraphqlStream"
     authuser_qs = f"&authuser={urllib.parse.quote(authuser, safe='')}" if authuser != "0" else ""
 
     ext_headers = build_ext_headers(
         bl=bl,
         turn_id=turn_id,
+        locale=eff_locale,
         mode_category_num=meta["mode_cat_num"],
         thinking_level_num=meta["thinking_num"],
         mode_id=meta["mode_id"],
@@ -4747,7 +5081,7 @@ def stream_gemini_turn(
     encoded_init_hdrs = urllib.parse.quote("".join(f"{line}\r\n" for line in init_hdr_lines), safe="")
 
     client_metadata: dict[str, Any] = {
-        "locale": "en-US",
+        "locale": eff_locale,
         "requestSource": "SOURCE_UNSPECIFIED",
         "turnId": turn_id,
     }
@@ -4776,8 +5110,8 @@ def stream_gemini_turn(
         {
             "start": {
                 "subscriptionId": "1",
-                "persistedQueryId": GQL_SUB_SIGNATURE,
-                "operationName": GQL_OPERATION_NAME,
+                "persistedQueryId": _get_effective_gql_signature(state),
+                "operationName": _get_effective_gql_operation(),
                 "variablesJson": json.dumps(variables, ensure_ascii=False, separators=(",", ":")),
             }
         },
@@ -4790,7 +5124,8 @@ def stream_gemini_turn(
         f"{endpoint}?VER=8&RID={base_rid}&CVER=22&X-HTTP-Session-Id=gsessionid"
         f"&%24httpHeaders={encoded_init_hdrs}&t=1{authuser_qs}"
     )
-    base_headers = [f"Origin: {ORIGIN}", f"Referer: {ORIGIN}/"]
+    eff_origin = _get_origin()
+    base_headers = [f"Origin: {eff_origin}", f"Referer: {eff_origin}/"]
     if cookie_str:
         base_headers.append(f"Cookie: {cookie_str}")
     form_headers = base_headers + ["Content-Type: application/x-www-form-urlencoded"]
@@ -4905,12 +5240,12 @@ def stream_gemini_turn(
 
     with tempfile.TemporaryDirectory(prefix="agx_wc_stream_") as tmpdir:
         os.chmod(tmpdir, 0o700)
-        wc_idle_to = max(1, int(timeout or DEFAULT_STREAM_TIMEOUT))
+        wc_idle_to = eff_stream_to
         back_cfg = _build_curl_config(
             url=back_url,
             method="GET",
             headers=base_headers,
-            connect_timeout=min(STREAM_CONNECT_TIMEOUT, wc_idle_to),
+            connect_timeout=min(_get_effective_connect_timeout(), wc_idle_to),
             max_time=max(wc_idle_to * 4, MAX_STREAM_WALL_TIME),
         )
         back_cfg_path = _write_temp_secret_bytes(Path(tmpdir), "back.cfg", back_cfg.encode("utf-8"))
@@ -5301,16 +5636,28 @@ def cmd_login(args: argparse.Namespace) -> int:
     pal = get_palette(args)
     import chrome_cookie as _cc
 
+    ucfg = _load_user_cfg()
+    auth_cfg = ucfg.get("auth") if isinstance(ucfg.get("auth"), dict) else {}
+
     if getattr(args, "list_profiles", False):
-        b_name = getattr(args, "browser", None) or "chrome"
-        profs = _cc.discover_browser_profiles(b_name)
-        if not profs:
-            print(pal.warn(f"未在本机找到 {b_name} 浏览器的 Profile 数据目录。"))
+        raw_b = getattr(args, "browser", None) or str(auth_cfg.get("browser") or "auto")
+        if raw_b == "auto":
+            b_candidates = list(_cc.MACOS_BROWSERS if sys.platform == "darwin" else _cc.LINUX_BROWSERS)
+        else:
+            b_candidates = [raw_b]
+        found_total = 0
+        for b_name in b_candidates:
+            profs = _cc.discover_browser_profiles(b_name)
+            if not profs:
+                continue
+            found_total += len(profs)
+            print(pal.header(f"本机 {b_name} 可用 Profile 列表 ({len(profs)} 个)"))
+            for p in profs:
+                acct = f" ({mask_secret(p['user_name'], bool(args.show_secrets))})" if p["user_name"] else ""
+                print(f"  • {pal.model(p['profile_id']):16s}  {p['display_name']}{acct}")
+        if found_total == 0:
+            print(pal.warn(f"未在本机找到 {raw_b} 浏览器的 Profile 数据目录。"))
             return 1
-        print(pal.header(f"本机 {b_name} 可用 Profile 列表 ({len(profs)} 个)"))
-        for p in profs:
-            acct = f" ({mask_secret(p['user_name'], bool(args.show_secrets))})" if p["user_name"] else ""
-            print(f"  • {pal.model(p['profile_id']):16s}  {p['display_name']}{acct}")
         return 0
 
     has_explicit_manual = bool(
@@ -5326,10 +5673,12 @@ def cmd_login(args: argparse.Namespace) -> int:
     )
 
     if want_chrome:
-        b_name = getattr(args, "browser", None) or "chrome"
-        prof_arg = getattr(args, "profile", None)
+        b_name = getattr(args, "browser", None) or str(auth_cfg.get("browser") or "auto")
+        prof_arg = getattr(args, "profile", None) or (str(auth_cfg.get("profile") or "").strip() or None)
+        cfg_auto_refresh = bool(auth_cfg.get("auto_refresh", True)) and not getattr(args, "no_auto_refresh", False)
         try:
-            print(pal.meta(f"正在扫描本机 {b_name} 浏览器的 Google 登录会话 (仅只读 .google.com 白名单键)..."), flush=True)
+            b_disp = "本地已安装的 Chromium 系" if b_name == "auto" else f"本机 {b_name} "
+            print(pal.meta(f"正在扫描{b_disp}浏览器的 Google 登录会话 (仅只读 .google.com 白名单键)..."), flush=True)
             sessions = _cc.scan_chrome_google_sessions(browser=b_name, profile=prof_arg)
             if not sessions:
                 raise RuntimeError(f"在 {b_name} 中未检测到已登录的 Google 会话 Cookie。")
@@ -5350,7 +5699,7 @@ def cmd_login(args: argparse.Namespace) -> int:
                     palette=pal,
                 )
                 if state.get("logged_in") or args.allow_unauth:
-                    if not getattr(args, "no_auto_refresh", False):
+                    if cfg_auto_refresh:
                         with _state_flock():
                             disk = load_state() or state
                             disk["cookie_source"] = {
@@ -5578,6 +5927,12 @@ def cmd_use(args: argparse.Namespace) -> int:
             state.pop("defaults", None)
             save_state(state)
             save_env_file(state)
+        try:
+            import user_config as _uc
+
+            _uc.clear_disk_defaults_keys(None)
+        except Exception:  # noqa: BLE001
+            pass
         eff = get_effective_defaults(state)
         label = _resolve_default_model_label(eff, state)
         print(
@@ -5588,6 +5943,7 @@ def cmd_use(args: argparse.Namespace) -> int:
 
     saved = dict(state.get("defaults", {})) if isinstance(state.get("defaults"), dict) else {}
     changed = False
+    touched_keys: set[str] = set()
 
     if args.model is not None or args.mode_id is not None:
         m_val = args.model if args.model is not None else saved.get("model", BUILTIN_DEFAULTS["model"])
@@ -5601,30 +5957,49 @@ def cmd_use(args: argparse.Namespace) -> int:
         resolve_model_spec(m_val, id_val, state)
         if args.model is not None:
             saved["model"] = args.model.strip()
+            touched_keys.add("model")
         saved["mode_id"] = id_val
+        touched_keys.add("mode_id")
         changed = True
 
     if args.effort is not None:
         resolve_effort_spec(args.effort)
         saved["effort"] = args.effort.strip()
+        touched_keys.add("effort")
         changed = True
 
     if args.mode is not None:
         saved["mode"] = args.mode
+        touched_keys.add("mode")
         changed = True
 
     if args.feature_mode is not None:
         saved["feature_mode"] = args.feature_mode
+        touched_keys.add("feature_mode")
         changed = True
 
     if args.routing_variant_id is not None:
         saved["routing_variant_id"] = args.routing_variant_id.strip()
+        touched_keys.add("routing_variant_id")
         changed = True
 
     if changed:
-        state["defaults"] = saved
-        save_state(state)
-        save_env_file(state)
+        with _state_flock():
+            fresh_st = load_state()
+            fresh_saved = dict(fresh_st.get("defaults", {})) if isinstance(fresh_st.get("defaults"), dict) else {}
+            for tk in touched_keys:
+                if tk in saved:
+                    fresh_saved[tk] = saved[tk]
+            fresh_st["defaults"] = fresh_saved
+            save_state(fresh_st)
+            save_env_file(fresh_st)
+            state = fresh_st
+        try:
+            import user_config as _uc
+
+            _uc.clear_disk_defaults_keys(touched_keys)
+        except Exception:  # noqa: BLE001
+            pass
 
     eff = get_effective_defaults(state)
     label = _resolve_default_model_label(eff, state)
@@ -5800,7 +6175,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             parent_request_id=parent_req_arg,
             parent_response_id=parent_resp_arg,
             dm=bool(getattr(args, "dm", False)),
-            timeout=int(getattr(args, "timeout", DEFAULT_STREAM_TIMEOUT) or DEFAULT_STREAM_TIMEOUT),
+            timeout=int(getattr(args, "timeout", None) or _get_effective_stream_timeout()),
             allow_unauth=bool(getattr(args, "allow_unauth", False)),
             persist_conversation=True,
             on_frame=_ndjson_frame if output_fmt == "ndjson" else None,
@@ -5982,7 +6357,7 @@ REPL_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/markdown", "切换排版模式（auto/plain/raw）"),
     ("/md", "/markdown 的简写"),
     ("/mode", "切换传输通道（http/webchannel）"),
-    ("/feature", "切换 Agent 子模式（remy/janus/vesper）"),
+    ("/feature", "切换 Agent 子模式（auto/remy/janus/vesper/chat）"),
     ("/gateway", "Vertex AI 网关控制（start/stop/status/key/snippet/copy）"),
     ("/gw", "/gateway 的简写"),
     ("/key", "查看或生成 Vertex AI 网关 API Key"),
@@ -6010,6 +6385,7 @@ KNOWN_SUBCOMMANDS = frozenset({
     "status",
     "models",
     "use",
+    "config",
     "chat",
     "list",
     "resume",
@@ -6088,7 +6464,7 @@ class ReplSession:
         )
         self.thinking_mode: str = getattr(args, "think", "expanded") or "expanded"
         self.markdown_mode: str = getattr(args, "markdown", "auto") or "auto"
-        self.timeout: int = int(getattr(args, "timeout", 90) or 90)
+        self.timeout: int = int(getattr(args, "timeout", None) or _get_effective_stream_timeout())
         self.no_stream: bool = bool(getattr(args, "no_stream", False))
         self.allow_unauth: bool = bool(getattr(args, "allow_unauth", False))
 
@@ -6304,7 +6680,7 @@ class ReplSession:
         print(f"  {pal.accent('/think [模式]')}          切换思考过程显示（expanded / compact / off）")
         print(f"  {pal.accent('/md, /markdown [模式]')}  切换去 Markdown 策略（auto / plain / raw）")
         print(f"  {pal.accent('/mode [通道]')}           切换通道（http / webchannel）")
-        print(f"  {pal.accent('/feature [子模式]')}      切换 Agent 子模式（remy / janus / vesper）")
+        print(f"  {pal.accent('/feature [子模式]')}      切换 Agent 子模式（auto / remy / janus / vesper / chat）")
         print(f"  {pal.accent('/gw, /key [子命令]')}     查看/生成 Vertex AI 网关配置、API Key 与调用代码")
         print(f"  {pal.accent('/copy')}                  复制最近一次助手回复到系统剪贴板")
         print(f"  {pal.accent('/new')}                   开启全新会话（保留当前模型与参数）")
@@ -6406,12 +6782,15 @@ class ReplSession:
 
         if cmd_l == "/feature":
             if not arg:
-                print(f"当前 Agent 子模式: {pal.model(self.feature_mode)} {pal.meta('(可选: remy / janus / vesper)')}\n")
+                print(f"当前 Agent 子模式: {pal.model(self.feature_mode)} {pal.meta('(可选: auto / remy / janus / vesper / chat)')}\n")
                 return True
-            if arg.lower() not in FEATURE_MODE_MAP:
-                print(pal.warn("无效子模式，可选: remy / janus / vesper\n"))
+            low_f = arg.lower()
+            if low_f == "auto":
+                low_f = _normalize_feature_mode_key("auto", self.state)
+            if low_f not in FEATURE_MODE_MAP:
+                print(pal.warn("无效子模式，可选: auto / remy / janus / vesper / chat\n"))
                 return True
-            self.feature_mode = arg.lower()
+            self.feature_mode = low_f
             print(f"{pal.ok('✓')} Agent 子模式切换为: {pal.model(self.feature_mode)}\n")
             return True
 
@@ -6477,7 +6856,7 @@ class ReplSession:
             return True
 
         if cmd_l == "/save":
-            self.state["defaults"] = {
+            new_defaults = {
                 "model": self.model,
                 "mode_id": self.mode_id,
                 "effort": self.effort,
@@ -6485,8 +6864,19 @@ class ReplSession:
                 "feature_mode": self.feature_mode,
                 "routing_variant_id": self.routing_variant_id,
             }
-            save_state(self.state)
-            save_env_file(self.state)
+            with _state_flock():
+                disk_st = load_state()
+                base_st = disk_st if disk_st else self.state
+                base_st["defaults"] = new_defaults
+                self.state["defaults"] = new_defaults
+                save_state(base_st)
+                save_env_file(base_st)
+            try:
+                import user_config as _uc
+
+                _uc.clear_disk_defaults_keys(tuple(new_defaults.keys()))
+            except Exception:  # noqa: BLE001
+                pass
             print(
                 f"{pal.ok('✓')} 已持久化为全局默认: 模型={pal.model(self.current_model_display())} "
                 f"| effort={self.effort} | mode={self.mode}\n"
@@ -6992,9 +7382,9 @@ def _add_chat_runtime_options(subparser: argparse.ArgumentParser) -> None:
     )
     subparser.add_argument(
         "--feature-mode",
-        choices=("remy", "janus", "vesper"),
+        choices=("auto", "remy", "janus", "vesper", "chat"),
         default=None,
-        help="Agent 子模式 (remy / janus / vesper)",
+        help="Agent 子模式 (auto 自动检测 / remy 标准沙盒 / janus / vesper / chat 普通网页对话)",
     )
     subparser.add_argument(
         "-m",
@@ -7029,8 +7419,8 @@ def _add_chat_runtime_options(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument(
         "--timeout",
         type=int,
-        default=DEFAULT_STREAM_TIMEOUT,
-        help=f"流式无响应空闲超时秒数（默认 {DEFAULT_STREAM_TIMEOUT}；持续收到思考或正文期间自动续期）",
+        default=None,
+        help=f"流式无响应空闲超时秒数（默认读取 network.stream_timeout 或 {DEFAULT_STREAM_TIMEOUT}；持续收到思考或正文期间自动续期）",
     )
     subparser.add_argument("--no-stream", action="store_true", help="关闭增量流式输出，等待完整响应后汇总打印")
     subparser.add_argument(
@@ -7062,7 +7452,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_login = sub.add_parser("login", help="自动扫描本机 Chrome 登录态直连（含过期自动续期），或从剪贴板/文件导入 Cookie")
     p_login.add_argument("cookie_text", nargs="?", help="可选：直接粘贴的 Cookie 或 cURL 文本")
     p_login.add_argument("--chrome", action="store_true", help="强制从本机 Chrome/Chromium 浏览器自动提取登录态（macOS/Linux 默认优先）")
-    p_login.add_argument("--browser", choices=("chrome", "canary", "chromium", "brave", "edge", "arc"), default="chrome", help="指定要扫描的 Chromium 内核浏览器（默认 chrome）")
+    p_login.add_argument("--browser", choices=("auto", "chrome", "canary", "chromium", "brave", "edge", "arc"), default=None, help="指定要扫描的 Chromium 内核浏览器（默认 auto 自动跨浏览器探测，可通过 `agx config set auth.browser` 固定）")
     p_login.add_argument("--profile", default=None, help="指定浏览器 Profile 名称或邮箱（如 'Default' 或 'Profile 1'，默认自动优选已登录 Profile）")
     p_login.add_argument("--list-profiles", action="store_true", help="只读列出本机检测到的浏览器 Profile 列表")
     p_login.add_argument("--no-auto-refresh", action="store_true", help="禁用后续遇到 1061 过期时从本地 Chrome 后台自动续期")
@@ -7115,7 +7505,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_use.add_argument("--mode-id", default=None, help="默认 16 位十六进制 modeId（传 auto/clear 可清除）")
     p_use.add_argument("-e", "--effort", "--thinking-level", dest="effort", default=None, help="默认思考强度 (auto/low/medium/high/max)")
     p_use.add_argument("--mode", choices=("http", "webchannel"), default=None, help="默认传输模式")
-    p_use.add_argument("--feature-mode", choices=("remy", "janus", "vesper"), default=None, help="默认 Agent 子模式")
+    p_use.add_argument("--feature-mode", choices=("auto", "remy", "janus", "vesper", "chat"), default=None, help="默认 Agent 子模式 (auto / remy / janus / vesper / chat)")
     p_use.add_argument("--routing-variant-id", default=None, help="默认 routingVariantId")
     p_use.add_argument("--reset", action="store_true", help="恢复为内置默认配置")
     _add_color_option(p_use)
@@ -7221,6 +7611,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_worker.add_argument("task_id")
     p_worker.add_argument("worker_token")
     p_worker.set_defaults(func=_cmd_mcp_worker)
+
+    try:
+        import user_config
+
+        user_config.register_config_subparser(sub, _add_color_option)
+    except ImportError:
+        pass
 
     try:
         import mcp_http

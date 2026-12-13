@@ -256,8 +256,15 @@ def ensure_gateway_config(
     cfg = load_gateway_config()
     changed = not cfg
 
+    ucfg = ga._load_user_cfg()
+    gw_ucfg = ucfg.get("gateway") if isinstance(ucfg.get("gateway"), dict) else {}
+    def_host = str(gw_ucfg.get("host") or DEFAULT_GW_HOST).strip() or DEFAULT_GW_HOST
+    def_port = int(gw_ucfg.get("port") or DEFAULT_GW_PORT) if isinstance(gw_ucfg.get("port"), int) else DEFAULT_GW_PORT
+    def_proj = str(gw_ucfg.get("project") or DEFAULT_GW_PROJECT).strip() or DEFAULT_GW_PROJECT
+    def_loc = str(gw_ucfg.get("location") or DEFAULT_GW_LOCATION).strip() or DEFAULT_GW_LOCATION
+
     if host is not None or "host" not in cfg:
-        cfg["host"] = (host or cfg.get("host") or DEFAULT_GW_HOST).strip()
+        cfg["host"] = (host or cfg.get("host") or def_host).strip()
         changed = True
     if port is not None:
         port_i = int(port)
@@ -268,13 +275,13 @@ def ensure_gateway_config(
         elif port_i != 0:
             raise ValueError(f"无效端口号 '{port_i}'，必须为 1-65535（前台临时随机端口可传 0）")
     if "port" not in cfg or not isinstance(cfg.get("port"), int) or not (1 <= int(cfg["port"]) <= 65535):
-        cfg["port"] = DEFAULT_GW_PORT
+        cfg["port"] = def_port
         changed = True
     if project is not None or "project" not in cfg:
-        cfg["project"] = (project or cfg.get("project") or DEFAULT_GW_PROJECT).strip()
+        cfg["project"] = (project or cfg.get("project") or def_proj).strip()
         changed = True
     if location is not None or "location" not in cfg:
-        cfg["location"] = (location or cfg.get("location") or DEFAULT_GW_LOCATION).strip()
+        cfg["location"] = (location or cfg.get("location") or def_loc).strip()
         changed = True
     if api_version is not None or "api_version" not in cfg:
         cfg["api_version"] = (api_version or cfg.get("api_version") or DEFAULT_GW_API_VERSION).strip()
@@ -458,18 +465,27 @@ def build_vertex_model_catalog(
         if slug:
             _append_entry(slug, disp or slug, desc, mode_id=mid, cat=cat)
 
-    # 补充标准 Vertex AI 兼容别名（自动绑定到账号对应的实时类别）
+    # 补充标准 Vertex AI 兼容别名（仅在账号未同步或确实拥有对应类别，或兼容通用 2.5 API 客户端时附带）
+    owned_cats = {
+        str(r.get("mode_category") or "").strip()
+        for r in avail
+        if isinstance(r, dict) and str(r.get("mode_category") or "").strip()
+    }
+    ucfg = ga._load_user_cfg()
+    expose_presets = bool(((ucfg.get("gateway") or {}).get("expose_preset_aliases", True)))
     compat_specs = [
         ("gemini-4-carbon", "4 Carbon (Ultra)", "Maps to account Ultra / 4 Carbon tier", "MODE_CATEGORY_ULTRA"),
         ("gemini-4-neon", "4 Neon (Pro)", "Maps to account Pro / 4 Neon tier", "MODE_CATEGORY_PRO"),
         ("gemini-4-hydrogen", "4 Hydrogen (Fast)", "Maps to account Fast / 4 Hydrogen tier", "MODE_CATEGORY_FAST"),
         ("gemini-auto", "Auto", "Automatic model routing", "MODE_CATEGORY_AUTO"),
-        ("gemini-2.5-pro", "Gemini 2.5 Pro (Compat -> Pro)", "Vertex AI compatibility alias mapped to account Pro model", "MODE_CATEGORY_PRO"),
-        ("gemini-2.5-flash", "Gemini 2.5 Flash (Compat -> Fast)", "Vertex AI compatibility alias mapped to account Fast model", "MODE_CATEGORY_FAST"),
-        ("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite (Compat)", "Vertex AI compatibility alias mapped to Flash Lite category", "MODE_CATEGORY_FLASH_LITE"),
+        ("gemini-2.5-pro", "Gemini 2.5 Pro (Compat -> Account Best/Pro)", "Vertex AI compatibility alias", "MODE_CATEGORY_PRO"),
+        ("gemini-2.5-flash", "Gemini 2.5 Flash (Compat -> Account Fast)", "Vertex AI compatibility alias", "MODE_CATEGORY_FAST"),
+        ("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite (Compat)", "Vertex AI compatibility alias", "MODE_CATEGORY_FLASH_LITE"),
     ]
-    for slug, disp, desc, cat in compat_specs:
-        _append_entry(slug, disp, desc, cat=cat)
+    if expose_presets or not avail:
+        for slug, disp, desc, cat in compat_specs:
+            if not owned_cats or cat in owned_cats or slug.startswith("gemini-2.5-") or cat == "MODE_CATEGORY_AUTO":
+                _append_entry(slug, disp, desc, cat=cat)
 
     return entries
 
@@ -1427,7 +1443,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                 action_label = "listModels"
                 if use_mldev:
                     # 统一兼容 OpenAI (`/v1/models` -> {object:"list", data:[...]}), Anthropic (`data`, `has_more`) 与 Gemini (`models`)
-                    payload = mb.build_unified_models_payload(models)
+                    payload = mb.build_unified_models_payload(models, state)
                     payload["publisherModels"] = models
                     self._send_json(200, payload)
                 else:
@@ -1575,6 +1591,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
     def _resolve_transport_and_feature(
         self,
         cfg: dict[str, Any],
+        state: dict[str, Any],
         effort: str,
         *,
         protocol: str = "vertex",
@@ -1598,7 +1615,8 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                 "INVALID_ARGUMENT",
                 f"Invalid transport '{transport}'. Supported values: http, webchannel.",
             )
-        feature_mode = (self.server.default_feature_mode or str(cfg.get("feature_mode") or "") or "").strip().lower() or None
+        raw_fm = (self.server.default_feature_mode or str(cfg.get("feature_mode") or "") or "").strip().lower() or None
+        feature_mode = ga._normalize_feature_mode_key(raw_fm, state) if raw_fm == "auto" else raw_fm
         if feature_mode is not None and feature_mode not in ga.FEATURE_MODE_MAP:
             raise VertexApiError(
                 400,
@@ -1639,7 +1657,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             default_effort=default_effort,
             header_effort=header_effort,
         )
-        transport, feature_mode, conv_id = self._resolve_transport_and_feature(cfg, effort, protocol="vertex")
+        transport, feature_mode, conv_id = self._resolve_transport_and_feature(cfg, state, effort, protocol="vertex")
         stop_sequences = extract_stop_sequences(body)
         return {
             "bg3_model": bg3_model,
@@ -1966,7 +1984,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             model_inferred_effort=inferred_effort,
         )
         transport, feature_mode, conv_id = self._resolve_transport_and_feature(
-            cfg, plan["effort"], protocol=protocol
+            cfg, state, plan["effort"], protocol=protocol
         )
         return {
             **plan,
@@ -3158,7 +3176,7 @@ def _pick_example_model(state: dict[str, Any]) -> str:
     catalog = build_vertex_model_catalog(state)
     if catalog:
         return catalog[0]["baseModelId"]
-    return "gemini-4-carbon"
+    return mb.resolve_tier_selector_slug("flagship", state)
 
 
 def render_vertex_snippets(
@@ -3174,7 +3192,9 @@ def render_vertex_snippets(
     urls = build_gateway_urls(cfg, actual_port=actual_port)
     raw_key = get_primary_api_key(cfg)
     key_display = raw_key if show_secrets else (ga.mask_secret(raw_key, False) if raw_key else "${GOOGLE_API_KEY}")
-    mdl = model.strip() or _pick_example_model(state or ga.load_state())
+    st_obj = state or ga.load_state()
+    mdl = model.strip() or _pick_example_model(st_obj)
+    sel_mdl = model.strip() or mb.resolve_tier_selector_slug("flagship", st_obj)
     blocks: list[str] = []
 
     if lang in ("all", "openai"):
@@ -3183,7 +3203,7 @@ def render_vertex_snippets(
             f'curl -sS -N -X POST "{urls["openai_base_url"]}/chat/completions" \\\n'
             f'  -H "Authorization: Bearer {key_display}" \\\n'
             '  -H "Content-Type: application/json" \\\n'
-            f'  -d \'{{"model":"gemini-4-carbon-max","stream":true,"messages":[{{"role":"user","content":"你好，用一句话介绍自己"}}]}} \''
+            f'  -d \'{{"model":"{sel_mdl}","stream":true,"messages":[{{"role":"user","content":"你好，用一句话介绍自己"}}]}} \''
         )
 
     if lang in ("all", "anthropic"):
@@ -3193,7 +3213,7 @@ def render_vertex_snippets(
             f'  -H "x-api-key: {key_display}" \\\n'
             '  -H "anthropic-version: 2023-06-01" \\\n'
             '  -H "Content-Type: application/json" \\\n'
-            f'  -d \'{{"model":"gemini-4-carbon-max","max_tokens":4096,"stream":true,"messages":[{{"role":"user","content":"你好"}}]}} \''
+            f'  -d \'{{"model":"{sel_mdl}","max_tokens":4096,"stream":true,"messages":[{{"role":"user","content":"你好"}}]}} \''
         )
 
     if lang in ("all", "curl"):
@@ -3272,6 +3292,7 @@ def _format_gateway_card_text(
     key_str = key if show_secrets else ga.mask_secret(key, False)
     st = state if state is not None else ga.load_state()
     models = [m["baseModelId"] for m in build_vertex_model_catalog(st)[:6]]
+    sel_slugs = [slug for slug, _d, _desc, _c in mb.build_account_selector_models(st)[:6]]
     lines = [
         f"网关状态: {'运行中' if running else '未运行'} (bind={urls['bind_host']}:{urls['port']})",
         f"OpenAI Base URL:    {urls['openai_base_url']}  (Cursor / Cherry Studio / OpenCode / Codex 模型选择器)",
@@ -3281,7 +3302,7 @@ def _format_gateway_card_text(
         f"API Key:            {key_str}",
         f"支持鉴权方式:        Authorization: Bearer <key> | x-api-key | x-goog-api-key | ?key=",
         f"支持协议接口:        /v1/models | /v1/chat/completions | /v1/responses | /v1/messages | :generateContent (+双向工具调用)",
-        f"主力选择器模型:      gemini-4-carbon-max, gemini-4-carbon, gemini-4-neon-xhigh, gemini-4-neon, gemini-4-hydrogen, {', '.join(models[:3])}",
+        f"当前账号可选模型:    {', '.join(sel_slugs or models[:5])}",
         f"配置文件:           {_gw_config_file()} (0600) | {_gw_env_file()} (0600)",
     ]
     return "\n".join(lines)
@@ -3431,8 +3452,10 @@ def _is_tcp_port_bindable(host: str, port: int) -> bool:
 
 
 def pick_free_gateway_port(host: str, preferred: int = DEFAULT_GW_PORT) -> int:
-    """当默认端口被非 agx 进程（如 SSH 隧道）占用时，自动挑选邻近空闲端口（避开 18088 MCP 端口）。"""
-    candidates = [preferred] + [p for p in range(18081, 18100) if p not in (preferred, 18088)]
+    """当默认端口被非 agx 进程（如 SSH 隧道）占用时，自动挑选邻近空闲端口（避开 MCP HTTP 端口）。"""
+    ucfg = ga._load_user_cfg()
+    mcp_p = int(((ucfg.get("mcp_http") or {}).get("port")) or 18088)
+    candidates = [preferred] + [p for p in range(18081, 18100) if p not in (preferred, mcp_p)]
     for cand in candidates:
         disp_h = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
         if probe_gateway_health(f"http://{disp_h}:{cand}", timeout=0.25) is not None:
@@ -3475,6 +3498,7 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
                 bind_port = new_port
                 urls = build_gateway_urls(cfg, actual_port=bind_port)
                 print(pal.warn(f"提示: 端口 {old_port} 已被其它进程占用，网关已自动切换并保存可用端口 {bind_port}。"))
+    eff_gw_timeout = int(args.timeout) if args.timeout is not None else ga._get_effective_stream_timeout()
     if args.daemon:
         existing_pid = _read_pid_file()
         if existing_pid and _is_pid_alive(existing_pid) and probe_gateway_health(urls["base_url"]):
@@ -3494,7 +3518,7 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
             "--location",
             str(cfg["location"]),
             "--timeout",
-            str(args.timeout),
+            str(eff_gw_timeout),
         ]
         if args.model:
             cmd.extend(["-m", args.model])
@@ -3575,7 +3599,7 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
             default_transport=args.mode or "",
             default_feature_mode=args.feature_mode or "",
             allow_unauth_upstream=bool(args.allow_unauth),
-            timeout=args.timeout,
+            timeout=eff_gw_timeout,
         )
     except OSError as exc:
         print(pal.error(f"无法监听 {cfg['host']}:{bind_port}: {exc}"), file=sys.stderr)
@@ -3762,7 +3786,7 @@ def register_gateway_subparser(
         sp.add_argument("-m", "--model", default=None, help="默认回退模型")
         sp.add_argument("-e", "--effort", default=None, help="默认思考强度 (auto/low/medium/high/max)")
         sp.add_argument("--mode", choices=("http", "webchannel"), default=None, help="上游 BG3 传输通道")
-        sp.add_argument("--feature-mode", choices=("remy", "janus", "vesper"), default=None, help="上游 Agent 子模式")
+        sp.add_argument("--feature-mode", choices=("auto", "remy", "janus", "vesper", "chat"), default=None, help="上游 Agent 子模式")
         sp.add_argument("--key-style", choices=("vertex", "aiza"), default="vertex", help="Key 风格: vertex(AQ.xxx) / aiza(AIzaSy...)")
         sp.add_argument("--key", default=None, help="自定义固定 API Key")
         add_color_fn(sp)
@@ -3775,7 +3799,7 @@ def register_gateway_subparser(
     p_start = gw_sub.add_parser("start", aliases=["run"], help="启动 Vertex AI 兼容 HTTP 网关")
     _add_gw_common(p_start)
     p_start.add_argument("--daemon", action="store_true", help="后台守护模式运行（写入 gateway.pid 与 gateway.log）")
-    p_start.add_argument("--timeout", type=int, default=DEFAULT_GW_TIMEOUT, help=f"单次上游请求超时秒数（默认 {DEFAULT_GW_TIMEOUT}）")
+    p_start.add_argument("--timeout", type=int, default=None, help=f"单次上游请求超时秒数（默认读取 network.stream_timeout 或 {DEFAULT_GW_TIMEOUT}）")
     p_start.add_argument("--allow-unauth", action="store_true", help="允许上游无登录态探活测试")
     p_start.add_argument("--show-secrets", action="store_true", help="启动卡片中显示完整明文 API Key")
     p_start.set_defaults(func=_cmd_gw_start)

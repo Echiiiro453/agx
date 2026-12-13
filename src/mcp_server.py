@@ -146,6 +146,7 @@ def _read_relay_unlocked(session_key: str) -> dict[str, Any]:
         "parent_request_id": "",
         "parent_response_id": "",
         "last_task_id": "",
+        "subagent_id": "",
         "turn_count": 0,
         "updated_at": "",
     }
@@ -517,7 +518,7 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
             conversation_id=conv_id,
             parent_request_id=parent_req_id,
             parent_response_id=parent_resp_id,
-            timeout=int(req_cfg.get("timeout") or 600),
+            timeout=int(req_cfg.get("timeout") or ga._get_effective_stream_timeout()),
             allow_unauth=False,
             persist_conversation=False,
             on_frame=_on_frame,
@@ -539,7 +540,7 @@ def run_detached_worker(task_id: str, worker_token: str) -> int:
             else:
                 err_list.append(_redact_diagnostic(str(e)))
         if result.get("timed_out"):
-            err_list.append(f"流式请求达到 {req_cfg.get('timeout', 600)}s 超时限制。")
+            err_list.append(f"流式请求达到 {int(req_cfg.get('timeout') or ga._get_effective_stream_timeout())}s 超时限制。")
         if not ok and not cancelled and not err_list:
             err_list.append(_redact_diagnostic(str(result.get("stderr_text") or result.get("raw_preview") or "未知错误")[:300]))
 
@@ -828,17 +829,16 @@ def _tool_task_start(args: dict[str, Any]) -> dict[str, Any]:
     model_arg = str(args.get("model") or "").strip() or None
     effort_arg = str(args.get("effort") or "").strip() or None
     transport_arg = str(args.get("transport") or "").strip().lower() or None
-    feature_arg = str(args.get("feature_mode") or "").strip().lower() or None
+    feature_arg = _validate_mcp_feature_arg(args.get("feature_mode"), state)
     if model_arg is not None:
         ga.resolve_model_spec(model_arg, "", state)
     if effort_arg is not None:
         ga.resolve_effort_spec(effort_arg)
     if transport_arg is not None and transport_arg not in ("http", "webchannel"):
         raise ValueError("`transport` 仅支持 'http' 或 'webchannel'。")
-    if feature_arg is not None and feature_arg not in ga.FEATURE_MODE_MAP:
-        raise ValueError(f"`feature_mode` 仅支持: {', '.join(ga.FEATURE_MODE_MAP.keys())}。")
 
-    timeout_s = max(MIN_TIMEOUT_SECONDS, min(int(args.get("timeout", 600) or 600), MAX_TIMEOUT_SECONDS))
+    def_to = ga._get_effective_stream_timeout()
+    timeout_s = max(MIN_TIMEOUT_SECONDS, min(int(args.get("timeout", def_to) or def_to), MAX_TIMEOUT_SECONDS))
     wait_s = max(0.0, min(float(args.get("wait_seconds", 0.0) or 0.0), MAX_WAIT_SECONDS))
     conv_target = str(args.get("conversation") or "").strip()
 
@@ -964,7 +964,12 @@ def _tool_task_reply(args: dict[str, Any]) -> dict[str, Any]:
             qs = q_card.get("questions") or []
             if len(q_answers) != len(qs):
                 raise ValueError(f"题目数量不匹配：需要 {len(qs)} 个答案，实际收到 {len(q_answers)} 个。")
-            reply_text = isup.format_questionnaire_answer(qs, [str(x) for x in q_answers])
+            st_loc, _ = _load_auth_or_auto_refresh()
+            reply_text = isup.format_questionnaire_answer(
+                qs,
+                [str(x) for x in q_answers],
+                locale=ga._get_effective_locale(st_loc),
+            )
 
         # 分支 3：按编号选中 Elicitations 推荐方向
         elif args.get("elicitation_index") is not None:
@@ -985,9 +990,10 @@ def _tool_task_reply(args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("缺少回复内容：请提供 `prompt`、`questionnaire_answers`、`action_choice` 或 `elicitation_index`。")
 
         prev_req = dict(task.get("pending_request") or {})
+        def_rep_to = ga._get_effective_stream_timeout()
         timeout_s = max(
             MIN_TIMEOUT_SECONDS,
-            min(int(args.get("timeout") or prev_req.get("timeout") or 600), MAX_TIMEOUT_SECONDS),
+            min(int(args.get("timeout") or prev_req.get("timeout") or def_rep_to), MAX_TIMEOUT_SECONDS),
         )
         worker_token = uuid.uuid4().hex
         task["status"] = "running"
@@ -998,13 +1004,15 @@ def _tool_task_reply(args: dict[str, Any]) -> dict[str, Any]:
         task["live_statuses"] = []
         task["live_text_preview"] = ""
         task["errors"] = []
+        st_rep, _ = _load_auth_or_auto_refresh()
+        rep_fm = _validate_mcp_feature_arg(args.get("feature_mode") or prev_req.get("feature_mode"), st_rep)
         task["pending_request"] = {
             "prompt": reply_text,
             "conversation_target": str(task.get("conversation_id") or ""),
             "model": str(args.get("model") or prev_req.get("model") or "").strip() or None,
             "effort": str(args.get("effort") or prev_req.get("effort") or "").strip() or None,
             "transport": str(args.get("transport") or prev_req.get("transport") or "").strip() or None,
-            "feature_mode": str(args.get("feature_mode") or prev_req.get("feature_mode") or "").strip() or None,
+            "feature_mode": rep_fm,
             "timeout": timeout_s,
         }
         _write_task_unlocked(tid, task)
@@ -1060,43 +1068,82 @@ def _parse_mcp_model_and_effort(
 
 
 def _build_mcp_selectable_catalog(state: dict[str, Any]) -> list[dict[str, Any]]:
-    presets = [
+    """根据当前登录账号 `available_models` 动态构造可选模型目录（离线未同步时回退通用预设）。"""
+    avail = state.get("available_models")
+    if isinstance(avail, list) and avail:
+        catalog: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        eff_by_cat = {
+            "MODE_CATEGORY_ULTRA": "max",
+            "MODE_CATEGORY_PRO": "max",
+            "MODE_CATEGORY_THINKING": "high",
+            "MODE_CATEGORY_FAST_DYNAMIC_THINKING": "high",
+            "MODE_CATEGORY_FAST": "auto",
+            "MODE_CATEGORY_FLASH_PLUS": "auto",
+            "MODE_CATEGORY_FLASH_LITE": "auto",
+            "MODE_CATEGORY_AUTO": "auto",
+        }
+        cat_rank = {
+            "MODE_CATEGORY_ULTRA": 0,
+            "MODE_CATEGORY_PRO": 1,
+            "MODE_CATEGORY_THINKING": 2,
+            "MODE_CATEGORY_FAST_DYNAMIC_THINKING": 3,
+            "MODE_CATEGORY_FLASH_PLUS": 4,
+            "MODE_CATEGORY_FAST": 5,
+            "MODE_CATEGORY_FLASH_LITE": 6,
+            "MODE_CATEGORY_AUTO": 7,
+        }
+        sorted_avail = sorted(
+            (r for r in avail if isinstance(r, dict)),
+            key=lambda r: cat_rank.get(str(r.get("mode_category") or "").strip(), 6),
+        )
+        for rec in sorted_avail:
+            disp = ga.model_display_name_from_record(rec)
+            aliases = ga.model_short_aliases(rec)
+            cat = str(rec.get("mode_category") or "")
+            mid = str(rec.get("id") or "")
+            primary_id = aliases[0] if aliases else (mid or disp.lower())
+            if not primary_id or primary_id in seen_ids:
+                continue
+            seen_ids.add(primary_id)
+            rec_eff = eff_by_cat.get(cat, "auto")
+            sel_alias = f"{primary_id}-max" if cat == "MODE_CATEGORY_ULTRA" else (f"{primary_id}-xhigh" if cat == "MODE_CATEGORY_PRO" else primary_id)
+            catalog.append({
+                "id": primary_id,
+                "selector_alias": sel_alias,
+                "display": disp,
+                "recommended_effort": rec_eff,
+                "category": cat,
+                "mode_id": mid,
+            })
+        if "auto" not in seen_ids:
+            catalog.append({
+                "id": "auto",
+                "selector_alias": "auto",
+                "display": "Auto (Gemini Web Dynamic)",
+                "recommended_effort": "auto",
+                "category": "MODE_CATEGORY_AUTO",
+            })
+        return catalog
+
+    return [
+        {"id": "auto", "selector_alias": "auto", "display": "Auto (Gemini Web Dynamic)", "recommended_effort": "auto", "category": "MODE_CATEGORY_AUTO"},
         {"id": "carbon", "selector_alias": "carbon-max", "display": "4 Carbon (Ultra / Deep Think)", "recommended_effort": "max", "category": "MODE_CATEGORY_ULTRA"},
         {"id": "neon", "selector_alias": "neon-xhigh", "display": "4 Neon (Pro / Extra High)", "recommended_effort": "max", "category": "MODE_CATEGORY_PRO"},
-        {"id": "hydrogen", "selector_alias": "hydrogen", "display": "4 Hydrogen (Fast)", "recommended_effort": "high", "category": "MODE_CATEGORY_FAST"},
-        {"id": "auto", "selector_alias": "auto", "display": "Auto (Gemini Web Dynamic)", "recommended_effort": "auto", "category": "MODE_CATEGORY_AUTO"},
+        {"id": "hydrogen", "selector_alias": "hydrogen", "display": "4 Hydrogen (Fast)", "recommended_effort": "auto", "category": "MODE_CATEGORY_FAST"},
     ]
-    live_by_cat: dict[str, dict[str, Any]] = {}
-    extra_live: list[dict[str, Any]] = []
-    for rec in state.get("available_models") or []:
-        if not isinstance(rec, dict):
-            continue
-        cat = str(rec.get("mode_category") or "")
-        entry = {
-            "mode_id": str(rec.get("id") or ""),
-            "display": ga.model_display_name_from_record(rec),
-            "aliases": ga.model_short_aliases(rec),
-            "category": cat,
-        }
-        if cat and cat not in live_by_cat:
-            live_by_cat[cat] = entry
-        else:
-            extra_live.append(entry)
-    for item in presets:
-        matched = live_by_cat.get(item["category"])
-        if matched:
-            item["mode_id"] = matched["mode_id"]
-            item["account_display"] = matched["display"]
-    for ex in extra_live:
-        presets.append({
-            "id": ex["mode_id"] or ex["display"],
-            "selector_alias": (ex["aliases"][0] if ex["aliases"] else ex["display"]),
-            "display": ex["display"],
-            "recommended_effort": "auto",
-            "category": ex["category"],
-            "mode_id": ex["mode_id"],
-        })
-    return presets
+
+
+def _validate_mcp_feature_arg(raw_val: Any, state: dict[str, Any]) -> str | None:
+    s = str(raw_val or "").strip().lower()
+    if not s:
+        return None
+    if s == "auto":
+        return ga._normalize_feature_mode_key("auto", state)
+    norm = ga._normalize_feature_mode_key(s, state)
+    if norm not in ga.FEATURE_MODE_MAP:
+        raise ValueError(f"`feature_mode` 仅支持: auto, {', '.join(ga.FEATURE_MODE_MAP.keys())}。")
+    return norm
 
 
 def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
@@ -1104,9 +1151,8 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
     state, cookie_str = _load_auth_or_auto_refresh()
     raw_sk = str(args.get("session_key") or "default").strip()
     m_val, e_val = _parse_mcp_model_and_effort(args.get("model"), args.get("effort"), state)
-    f_val = str(args.get("feature_mode") or "").strip().lower() or None
-    if f_val is not None and f_val not in ga.FEATURE_MODE_MAP:
-        raise ValueError(f"`feature_mode` 仅支持: {', '.join(ga.FEATURE_MODE_MAP.keys())}。")
+    f_val = _validate_mcp_feature_arg(args.get("feature_mode"), state)
+    sub_id_arg = str(args.get("subagent_id") or "").strip() if args.get("subagent_id") is not None else None
 
     bind_conv = str(args.get("bind_conversation") or "").strip()
     resolved_bind: dict[str, Any] | None = None
@@ -1116,6 +1162,7 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
         resolved_bind = isup.resolve_conversation_target(bind_conv, state, cookie_str, load_turns=True, history_limit=2)
 
     if bool(args.get("update_global", False)) and (m_val or e_val or f_val):
+        touched_keys: set[str] = set()
         with ga._state_flock():
             st_mut = ga.load_state() or state
             saved = dict(st_mut.get("defaults") or {}) if isinstance(st_mut.get("defaults"), dict) else {}
@@ -1125,15 +1172,25 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
                 ga.resolve_model_spec(m_val, id_val, st_mut)
                 saved["model"] = m_val
                 saved["mode_id"] = id_val
+                touched_keys.update(("model", "mode_id"))
             if e_val:
                 ga.resolve_effort_spec(e_val)
                 saved["effort"] = e_val
+                touched_keys.add("effort")
             if f_val:
                 saved["feature_mode"] = f_val
+                touched_keys.add("feature_mode")
             st_mut["defaults"] = saved
             ga.save_state(st_mut)
             ga.save_env_file(st_mut)
             state = st_mut
+        if touched_keys:
+            try:
+                import user_config as _uc
+
+                _uc.clear_disk_defaults_keys(touched_keys)
+            except Exception:  # noqa: BLE001
+                pass
 
     defaults = ga.get_effective_defaults(state)
     with _relay_flock(raw_sk) as sk:
@@ -1151,12 +1208,15 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
         if f_val is not None:
             rel["feature_mode"] = f_val
             changed = True
+        if sub_id_arg is not None and re.fullmatch(r"[A-Za-z0-9_-]{0,80}", sub_id_arg):
+            rel["subagent_id"] = sub_id_arg
+            changed = True
         if rel.get("relay_enabled"):
             if not rel.get("model"):
-                rel["model"] = str(defaults.get("model") or "carbon")
+                rel["model"] = str(defaults.get("model") or "auto")
                 changed = True
             if not rel.get("effort"):
-                rel["effort"] = str(defaults.get("effort") or "max")
+                rel["effort"] = str(defaults.get("effort") or "auto")
                 changed = True
         if bool(args.get("reset_context", False)):
             rel["conversation_id"] = ""
@@ -1177,10 +1237,15 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
             rel["context_generation"] = uuid.uuid4().hex[:12]
             changed = True
         if changed:
+            try:
+                cat_d, _, mid_d = ga.resolve_model_spec(str(rel.get("model") or defaults.get("model") or "auto"), "", state)
+                rel["model_display"] = ga.format_model_display(cat_d, mid_d, state)
+            except ValueError:
+                rel["model_display"] = str(rel.get("model") or "auto")
             _write_relay_unlocked(sk, rel)
 
-    eff_model = str(rel.get("model") or defaults.get("model") or "carbon")
-    eff_effort = str(rel.get("effort") or defaults.get("effort") or "max")
+    eff_model = str(rel.get("model") or defaults.get("model") or "auto")
+    eff_effort = str(rel.get("effort") or defaults.get("effort") or "auto")
     eff_feature = str(rel.get("feature_mode") or defaults.get("feature_mode") or "remy")
     try:
         cat_e, _, mid_e = ga.resolve_model_spec(eff_model, "", state)
@@ -1197,11 +1262,12 @@ def _tool_mcp_model(args: dict[str, Any]) -> dict[str, Any]:
         "active_effort": eff_effort,
         "active_feature_mode": eff_feature,
         "conversation_id": rel.get("conversation_id") or "",
+        "subagent_id": rel.get("subagent_id") or "",
         "turn_count": int(rel.get("turn_count") or 0),
         "last_task_id": rel.get("last_task_id") or "",
         "selectable_models": _build_mcp_selectable_catalog(state),
         "selectable_efforts": ["auto", "low", "medium", "high", "max"],
-        "selectable_feature_modes": list(ga.FEATURE_MODE_MAP.keys()),
+        "selectable_feature_modes": ["auto", *ga.FEATURE_MODE_MAP.keys()],
     }
 
 
@@ -1218,9 +1284,8 @@ def _tool_relay_chat(args: dict[str, Any]) -> dict[str, Any]:
 
     raw_sk = str(args.get("session_key") or "default").strip()
     m_override, e_override = _parse_mcp_model_and_effort(args.get("model"), args.get("effort"), state)
-    f_override = str(args.get("feature_mode") or "").strip().lower() or None
-    if f_override is not None and f_override not in ga.FEATURE_MODE_MAP:
-        raise ValueError(f"`feature_mode` 仅支持: {', '.join(ga.FEATURE_MODE_MAP.keys())}。")
+    f_override = _validate_mcp_feature_arg(args.get("feature_mode"), state)
+    sub_id_arg = str(args.get("subagent_id") or "").strip() if args.get("subagent_id") is not None else None
 
     bind_conv = str(args.get("bind_conversation") or "").strip()
     resolved_bind: dict[str, Any] | None = None
@@ -1229,7 +1294,8 @@ def _tool_relay_chat(args: dict[str, Any]) -> dict[str, Any]:
 
     persist_model = bool(args.get("persist_model", True))
     enable_hook = args.get("relay_enabled")
-    timeout_s = max(MIN_TIMEOUT_SECONDS, min(int(args.get("timeout", 600) or 600), MAX_TIMEOUT_SECONDS))
+    def_to = ga._get_effective_stream_timeout()
+    timeout_s = max(MIN_TIMEOUT_SECONDS, min(int(args.get("timeout", def_to) or def_to), MAX_TIMEOUT_SECONDS))
     wait_s = max(0.0, min(float(args.get("wait_seconds", 25.0) if args.get("wait_seconds") is not None else 25.0), MAX_WAIT_SECONDS))
 
     with _relay_flock(raw_sk) as sk:
@@ -1285,15 +1351,22 @@ def _tool_relay_chat(args: dict[str, Any]) -> dict[str, Any]:
 
         if enable_hook is not None:
             rel["relay_enabled"] = bool(enable_hook)
+        if sub_id_arg and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", sub_id_arg):
+            rel["subagent_id"] = sub_id_arg
 
         defaults = ga.get_effective_defaults(state)
-        eff_model = m_override or str(rel.get("model") or defaults.get("model") or "carbon")
-        eff_effort = e_override or str(rel.get("effort") or defaults.get("effort") or "max")
+        eff_model = m_override or str(rel.get("model") or defaults.get("model") or "auto")
+        eff_effort = e_override or str(rel.get("effort") or defaults.get("effort") or "auto")
         eff_feature = f_override or str(rel.get("feature_mode") or defaults.get("feature_mode") or "remy")
         if not rel.get("model"):
             rel["model"] = eff_model
         if not rel.get("effort"):
             rel["effort"] = eff_effort
+        try:
+            cat_d, _, mid_d = ga.resolve_model_spec(eff_model, "", state)
+            rel["model_display"] = ga.format_model_display(cat_d, mid_d, state)
+        except ValueError:
+            rel["model_display"] = eff_model
 
         conv_id = str(rel.get("conversation_id") or "")
         parent_req_id = str(rel.get("parent_request_id") or "")
@@ -1446,7 +1519,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "conversation": {"type": "string", "description": "可选：续聊目标（c_xxx、网页 URL 或分享短链）"},
                 "model": {"type": "string", "description": "可选：模型代号（carbon / neon / hydrogen / auto），默认沿用 agx 全局配置"},
                 "effort": {"type": "string", "description": "可选：思考强度（auto / low / medium / high / max）"},
-                "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：Agent 子模式（remy 标准 / janus 设备操控 / vesper）"},
+                "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式（auto 自动检测 / remy 标准沙盒 / janus 设备操控 / vesper / chat 普通网页对话）"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：传输通道"},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "default": 600, "description": "后台任务流式空闲超时秒数（默认 600，持续收到思考或正文期间自动续期）"},
                 "wait_seconds": {"type": "number", "minimum": 0, "maximum": 25, "default": 0, "description": "可选：启动后短暂等待秒数（0 表示立即异步返回，>0 可让短任务一次拿结果）"},
@@ -1484,7 +1557,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "elicitation_index": {"type": "integer", "minimum": 1, "description": "按 1-based 编号选中推荐追问选项"},
                 "model": {"type": "string", "description": "可选：续聊时热切换模型代号（carbon / neon / hydrogen / auto）"},
                 "effort": {"type": "string", "description": "可选：续聊时覆盖思考强度（auto / low / medium / high / max）"},
-                "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：覆盖 Agent 子模式"},
+                "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：覆盖 Agent 子模式"},
                 "transport": {"type": "string", "enum": ["http", "webchannel"], "description": "可选：覆盖传输通道"},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "description": "可选：覆盖本轮流式空闲超时秒数"},
                 "wait_seconds": {"type": "number", "minimum": 0, "maximum": 25, "default": 0, "description": "可选：短暂等待秒数"},
@@ -1516,8 +1589,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "session_key": {"type": "string", "default": "default", "description": "宿主会话标识（建议传当前宿主 conversationId，以实现按会话独立绑定上下文与模型）"},
                 "model": {"type": "string", "description": "可选：要切换的 MCP 模型（carbon / neon / hydrogen / auto / carbon-max / neon-xhigh 或 16 位 modeId）；省略时仅查询"},
                 "effort": {"type": "string", "description": "可选：要切换的思考强度（auto / low / medium / high / max）"},
-                "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：Agent 子模式"},
-                "relay_enabled": {"type": "boolean", "description": "可选：开启(true)或关闭(false)当前宿主会话的 PreInvocation 自动转发钩子"},
+                "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式"},
+                "relay_enabled": {"type": "boolean", "description": "可选：开启(true)或关闭(false)当前宿主会话的 Subagent 自动转发钩子"},
+                "subagent_id": {"type": "string", "description": "可选：绑定负责本会话转发的常驻轻量 Subagent conversationId 以便后续轮次零开销复用"},
                 "reset_context": {"type": "boolean", "default": False, "description": "可选：清空已绑定的远端 conversation_id 以开启新上下文（保留当前所选模型）"},
                 "bind_conversation": {"type": "string", "description": "可选：将当前转发会话绑定到指定 Gemini 网页会话（c_xxx、URL 或分享短链）"},
                 "update_global": {"type": "boolean", "default": False, "description": "可选：是否同时写入全局默认模型配置"},
@@ -1538,9 +1612,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "local_context": {"type": "string", "description": "可选：主 Agent 在本地工作区读取的相关代码片段、diff 或命令输出"},
                 "model": {"type": "string", "description": "可选：切换或覆盖本会话的 MCP 模型（carbon / neon / hydrogen / auto）"},
                 "effort": {"type": "string", "description": "可选：切换或覆盖思考强度（auto / low / medium / high / max）"},
-                "feature_mode": {"type": "string", "enum": ["remy", "janus", "vesper"], "description": "可选：Agent 子模式"},
+                "feature_mode": {"type": "string", "enum": ["auto", "remy", "janus", "vesper", "chat"], "description": "可选：Agent 子模式"},
                 "persist_model": {"type": "boolean", "default": True, "description": "若传了 model/effort，是否持久保存为该 session_key 后续轮次的默认 MCP 模型"},
                 "relay_enabled": {"type": "boolean", "description": "可选：同步更新该会话的持久转发开关状态"},
+                "subagent_id": {"type": "string", "description": "可选：记录执行本次转发的 Subagent conversationId，供宿主下一轮通过 send_message 复用"},
                 "bind_conversation": {"type": "string", "description": "可选：绑定接续指定网页会话（c_xxx、URL 或分享短链）"},
                 "reset_context": {"type": "boolean", "default": False, "description": "可选：重置远端上下文并开启全新会话"},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 3600, "default": 600, "description": "后台流式空闲超时秒数"},

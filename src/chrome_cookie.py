@@ -355,60 +355,112 @@ def _extract_profile_google_cookies(db_path: Path, keys: dict[str, bytes]) -> tu
     return jar, latest_access
 
 
+def _profile_has_google_cookie_rows(db_path: Path) -> bool:
+    """零钥匙串开销的快速 SQLite 预检：确认该浏览器 Profile 是否确实存在 `.google.com` 核心登录态行，避免对未登录浏览器弹出系统钥匙串授权框。"""
+    with tempfile.TemporaryDirectory(prefix="agx_cprobe_") as td:
+        td_p = Path(td)
+        os.chmod(td_p, 0o700)
+        dst_db = td_p / "Cookies"
+        try:
+            shutil.copy2(db_path, dst_db)
+            for suffix in ("-wal", "-shm"):
+                side = db_path.with_name(db_path.name + suffix)
+                if side.is_file():
+                    shutil.copy2(side, td_p / ("Cookies" + suffix))
+            conn = sqlite3.connect(str(dst_db))
+            try:
+                cur = conn.cursor()
+                host_ph = ",".join("?" for _ in ALLOWED_GOOGLE_HOSTS)
+                req_keys = tuple(CORE_REQUIRED_KEYS)
+                key_ph = ",".join("?" for _ in req_keys)
+                row = cur.execute(
+                    f"SELECT COUNT(DISTINCT name) FROM cookies WHERE host_key IN ({host_ph}) AND name IN ({key_ph})",
+                    (*ALLOWED_GOOGLE_HOSTS, *req_keys),
+                ).fetchone()
+                return bool(row and int(row[0] or 0) >= len(req_keys))
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001
+            return False
+
+
 def scan_chrome_google_sessions(
     *,
-    browser: str = "chrome",
+    browser: str = "auto",
     profile: str | None = None,
 ) -> list[dict[str, Any]]:
-    """扫描本地浏览器各 Profile 中有效的 Google 登录态 Cookie，按核心键完整度与最近活跃度降序返回。"""
-    profiles = discover_browser_profiles(browser)
-    if not profiles:
-        b_list = list(MACOS_BROWSERS if sys.platform == "darwin" else LINUX_BROWSERS)
-        if browser == "chrome":
-            for alt in b_list:
-                if alt != "chrome":
-                    alt_p = discover_browser_profiles(alt)
-                    if alt_p:
-                        browser = alt
-                        profiles = alt_p
-                        break
-    if not profiles:
-        raise RuntimeError(f"未在本机找到 {browser} 浏览器的 Cookies 数据库。")
+    """扫描本地浏览器各 Profile 中有效的 Google 登录态 Cookie，支持 `browser='auto'` 自动跨已安装的 Chromium 浏览器零打扰探测。"""
+    b_req = (browser or "auto").strip().lower()
+    all_browsers = list(MACOS_BROWSERS if sys.platform == "darwin" else LINUX_BROWSERS)
+    if b_req == "auto":
+        candidate_browsers = all_browsers
+    else:
+        candidate_browsers = [b_req] + ([alt for alt in all_browsers if alt != b_req] if b_req == "chrome" else [])
 
-    if profile:
-        want = profile.strip().lower()
-        profiles = [
-            p
-            for p in profiles
-            if p["profile_id"].lower() == want
-            or p["display_name"].lower() == want
-            or (p["user_name"] and want in p["user_name"].lower())
-        ]
-        if not profiles:
-            raise ValueError(f"未找到匹配的浏览器 Profile: {profile!r}")
-
-    keys = _derive_browser_keys(browser)
+    want = (profile or "").strip().lower()
     results: list[dict[str, Any]] = []
-    for p in profiles:
+    saw_any_db = False
+    matched_any_profile = False
+
+    for b_cand in candidate_browsers:
+        profs = discover_browser_profiles(b_cand)
+        if not profs:
+            continue
+        saw_any_db = True
+        if want:
+            profs = [
+                p
+                for p in profs
+                if p["profile_id"].lower() == want
+                or p["display_name"].lower() == want
+                or (p["user_name"] and want in p["user_name"].lower())
+            ]
+            if not profs:
+                continue
+        matched_any_profile = True
+
+        # 仅在 SQLite 确实含有 `.google.com` 核心登录行时才请求系统钥匙串解密密钥
+        eligible_profs = [p for p in profs if _profile_has_google_cookie_rows(p["db_path"])]
+        if not eligible_profs:
+            if b_req != "auto" and b_cand == b_req and b_req != "chrome":
+                break
+            continue
+
         try:
-            jar, latest_us = _extract_profile_google_cookies(p["db_path"], keys)
+            keys = _derive_browser_keys(b_cand)
         except Exception:  # noqa: BLE001
+            if b_req != "auto" and b_cand == b_req:
+                raise
             continue
-        if not CORE_REQUIRED_KEYS.issubset(jar.keys()):
-            continue
-        has_ts = int("__Secure-1PSIDTS" in jar or "__Secure-3PSIDTS" in jar)
-        cookie_header = "; ".join(f"{k}={v}" for k, v in jar.items())
-        results.append({
-            "browser": browser,
-            "profile_id": p["profile_id"],
-            "display_name": p["display_name"],
-            "user_name": p["user_name"],
-            "cookies": jar,
-            "cookie_str": cookie_header,
-            "key_count": len(jar),
-            "has_ts": has_ts,
-            "latest_access_utc": latest_us,
-        })
+
+        for p in eligible_profs:
+            try:
+                jar, latest_us = _extract_profile_google_cookies(p["db_path"], keys)
+            except Exception:  # noqa: BLE001
+                continue
+            if not CORE_REQUIRED_KEYS.issubset(jar.keys()):
+                continue
+            has_ts = int("__Secure-1PSIDTS" in jar or "__Secure-3PSIDTS" in jar)
+            cookie_header = "; ".join(f"{k}={v}" for k, v in jar.items())
+            results.append({
+                "browser": b_cand,
+                "profile_id": p["profile_id"],
+                "display_name": p["display_name"],
+                "user_name": p["user_name"],
+                "cookies": jar,
+                "cookie_str": cookie_header,
+                "key_count": len(jar),
+                "has_ts": has_ts,
+                "latest_access_utc": latest_us,
+            })
+        # 若首个拥有有效登录态的浏览器已产出结果，立即返回，不触发其他浏览器的钥匙串弹窗
+        if results:
+            break
+
+    if not saw_any_db:
+        raise RuntimeError(f"未在本机找到 {browser} 浏览器的 Cookies 数据库。")
+    if want and not matched_any_profile:
+        raise ValueError(f"未找到匹配的浏览器 Profile: {profile!r}")
 
     results.sort(key=lambda r: (r["has_ts"], r["key_count"], r["latest_access_utc"]), reverse=True)
     return results
@@ -416,22 +468,31 @@ def scan_chrome_google_sessions(
 
 def bootstrap_chrome_login(
     *,
-    browser: str = "chrome",
+    browser: str = "",
     profile: str | None = None,
     authuser: str | None = None,
     palette: Any = None,
     quiet: bool = False,
-    auto_refresh: bool = True,
+    auto_refresh: bool | None = None,
 ) -> tuple[bool, str, dict[str, Any]]:
-    """一键扫描本地浏览器 `.google.com` 登录态并执行首次同步与绑定。"""
+    """一键扫描本地浏览器 `.google.com` 登录态并执行首次同步与绑定（默认读取 config.json auth 配置）。"""
     if not is_supported_platform():
         return False, "", {}
     import agx_cli as ga
 
+    ucfg = ga._load_user_cfg()
+    auth_cfg = ucfg.get("auth") if isinstance(ucfg.get("auth"), dict) else {}
+    eff_browser = (browser or str(auth_cfg.get("browser") or "auto")).strip() or "auto"
+    eff_profile = profile if profile is not None else (str(auth_cfg.get("profile") or "").strip() or None)
+    cfg_au = str(auth_cfg.get("authuser") or "auto").strip()
+    eff_authuser = authuser if authuser is not None else (None if cfg_au.lower() == "auto" else cfg_au)
+    eff_auto_refresh = bool(auth_cfg.get("auto_refresh", True)) if auto_refresh is None else bool(auto_refresh)
+
     pal = palette or ga.AnsiPalette("auto")
     if not quiet:
-        print(pal.meta(f"正在自动扫描本机 {browser} 浏览器的 Google 登录态 (仅读取 .google.com 会话键)..."), flush=True)
-    sessions = scan_chrome_google_sessions(browser=browser, profile=profile)
+        b_label = "本地 Chromium 系" if eff_browser == "auto" else eff_browser
+        print(pal.meta(f"正在自动扫描{b_label}浏览器的 Google 登录态 (仅读取 .google.com 会话键)..."), flush=True)
+    sessions = scan_chrome_google_sessions(browser=eff_browser, profile=eff_profile)
     if not sessions:
         return False, "", {}
 
@@ -448,12 +509,12 @@ def bootstrap_chrome_login(
         state = ga.perform_sync(
             allow_unauth=False,
             show_secrets=False,
-            authuser_override=authuser,
+            authuser_override=eff_authuser,
             palette=pal,
             quiet=quiet,
         )
         if state.get("logged_in"):
-            if auto_refresh:
+            if eff_auto_refresh:
                 with ga._state_flock():
                     disk = ga.load_state() or state
                     disk["cookie_source"] = {
@@ -500,10 +561,11 @@ def try_auto_refresh_from_chrome(state: dict[str, Any]) -> tuple[bool, str, dict
 
             for cand in sessions:
                 ga.write_secret_file(ga.COOKIE_FILE, cand["cookie_str"] + "\n")
+                prev_au = str(state.get("authuser") or "").strip() or None
                 new_state = ga.perform_sync(
                     allow_unauth=False,
                     quiet=True,
-                    authuser_override=str(state.get("authuser") or "0"),
+                    authuser_override=prev_au,
                 )
                 if new_state.get("logged_in"):
                     with ga._state_flock():
@@ -535,10 +597,11 @@ def refresh_or_bootstrap_session(
         return try_auto_refresh_from_chrome(state)
     if allow_interactive_bootstrap and sys.stdin.isatty():
         try:
+            prev_au = str(state.get("authuser") or "").strip() or None
             ok_b, new_ck, new_st = bootstrap_chrome_login(
-                authuser=str(state.get("authuser") or "0"),
+                authuser=prev_au,
                 quiet=True,
-                auto_refresh=True,
+                auto_refresh=None,
             )
             if ok_b and new_ck:
                 return True, new_ck, new_st

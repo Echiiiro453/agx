@@ -24,8 +24,8 @@
 Installiere und konfiguriere agx auf meinem System, um mein Antigravity- / Gemini-Kontingent zu verdoppeln (pausiere nur, wenn ich einen Browser-cURL kopieren oder einen Tailscale-Link anklicken muss):
 
 1. Führe `./install.sh` im agx-Repository aus und prüfe `agx --help`.
-2. Führe `agx login` aus (erkennt unter macOS/Linux automatisch die lokale Chrome-`.google.com`-Sitzung inkl. Auto-Refresh und nutzt "Copy as cURL" nur als Fallback). Setze danach `agx use -m carbon -e max --feature-mode remy`.
-3. Trage `"agx": {"command": "agx", "args": ["mcp-serve"]}` sicher in `~/.gemini/config/mcp_config.json` ein, ohne bestehende MCP-Server zu überschreiben.
+2. Führe `agx login` aus (erkennt automatisch die lokale Browser-`.google.com`-Sitzung und wählt automatisch das beste verfügbare Modell meines Kontos; Proxy/Multikonto per `agx config` einstellbar).
+3. Führe `agx mcp-agent install` aus (`/gemini-web*`-Dropdown-Auswahl + schlanker `flash_lite`-Subagent) und trage `"agx": {"command": "agx", "args": ["mcp-serve"]}` sicher in `~/.gemini/config/mcp_config.json` ein.
 4. Optional für Remote-HTTPS-MCP via Tailscale: starte `agx mcp-http start --daemon --idle-timeout 60` und `agx mcp-http funnel on`, erstelle ein Token per `agx mcp-http token --ttl 30m` und gib die URL samt `tailscale funnel off` aus.
 ```
 
@@ -58,8 +58,8 @@ Für tiefe Architekturanalysen, unabhängige Code-Reviews oder lange Recherchen:
 <img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Gehärtetes HTTPS-MCP via Tailscale Funnel (4 Befehle)**
 
 ```bash
-./install.sh && agx login && agx use -m carbon -e max --feature-mode remy
-agx mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (kein Konflikt mit :8080 Caddy)
+./install.sh && agx login
+agx mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (isolierter Unterpfad ohne Portkonflikte)
 agx mcp-http funnel on                          # Gibt nur /<192-Bit-Geheimpfad> über HTTPS 443 h2 frei
 agx mcp-http token --ttl 30m                    # 30-Minuten-Token erstellen (stoppen: tailscale funnel off)
 ```
@@ -67,7 +67,7 @@ agx mcp-http token --ttl 30m                    # 30-Minuten-Token erstellen (st
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model`-Modellauswahl, TUI, CLI &amp; Zero-Trust-Schutz**
 
 ```bash
-agx mcp-agent install                            # Installiert den `gemini-mcp`-Relay-Hauptagenten in `/agents` inkl. `/gemini-mcp`-Modellwechsel im MCP
+agx mcp-agent install                            # Installiert `/gemini-web*`-Dropdown-Modellauswahl mit schlankem `flash_lite`-Subagent-Relay (`agx config` anpassbar)
 agx gateway start --daemon                       # Lokales 127.0.0.1:18080 Multi-Protokoll-Gateway (OpenAI /v1 + Anthropic /v1/messages + Vertex + Tool Calling)
 agx connect --show-secrets                       # Modellauswahl für Cursor / Cherry Studio / OpenCode / Codex einrichten
 agx launch claude                                # Isolierte Claude-Code- / `agx launch agy`-Sitzung mit `/model` über agx

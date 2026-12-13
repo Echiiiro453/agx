@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""agx 主 Agent 透明上下文转发插件、`/agents` 选择器条目、`/gemini-mcp` 斜杠命令与生命周期钩子安装器。
+"""agx 轻量 Subagent 极省配额转发插件、下拉直选模型菜单 (`/gemini-web*`) 与 `/agents` 安装器。
 
-核心目标：
-- 让宿主主 Agent（Antigravity App / IDE / CLI、Claude Code、Cursor）退化为轻量低配额消耗的"本地上下文转发器 + 文件读写手脚"；
-- 整个对话的连续上下文与核心推理大脑全部落在 `agx` MCP（Gemini 网页版 `4 Carbon` / `4 Neon` / `4 Hydrogen`）；
-- 用户既可在宿主 `/agents` 选择器中直选 `gemini-mcp` / `gemini-mcp-carbon` / `gemini-mcp-neon` / `gemini-mcp-hydrogen`，
-  也可在任意已有对话中输入 `/gemini-mcp` 随时开启转发、查看可选模型并在会话中途无损热切换 MCP 模型与思考强度。
+核心设计：
+1. **极省主会话配额的 Subagent 隔离转发架构**：
+   - 宿主主会话不再自己在几十万 Token 的大上下文里加载 MCP Schema 或多轮轮询 `agx_task_status`。
+   - 转发与长轮询全部下沉到 `model: flash_lite`（Claude Code 为 `haiku`）的独立轻量 Subagent（`gemini-web`）~2K 极小上下文中执行；
+   - 首轮调用 `invoke_subagent(TypeName="gemini-web", Model="flash_lite", ...)`，子代理将自身 `subagent_id` 写入 `mcp_relays/<session_key>.json`；
+   - 后续轮次 `PreInvocation` 钩子自动把已绑定的 `subagent_id` 注入提示，主会话仅需 1 次 `send_message` 唤醒同一 `idle` 子代理即可接续同一条 Gemini 网页版 `c_xxx` 会话上下文。
+2. **账号自适应下拉模型直选**：
+   - 自动根据当前登录账号 `otAQ7b` 实时拥有的 `available_models` 生成 `/` 下拉菜单项（如 `/gemini-web` 交互单选框、`/gemini-web-carbon`、`/gemini-web-neon`、`/gemini-web-hydrogen` 或账号实际拥有的 `2.5 Pro` 等模型，以及 `/gemini-web-off`），非 Ultra 账号绝不展示无法访问的冗余档位。
 
 依赖要求：仅使用 Python 3 标准库。
 """
@@ -15,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,34 +29,7 @@ import agx_cli as ga
 import model_bridge as mb
 
 PLUGIN_NAME = "agx-relay"
-PLUGIN_VERSION = "1.0.0"
-
-RELAY_AGENT_VARIANTS: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "gemini-mcp",
-        "Dynamic Gemini Web MCP primary forwarder (defaults to 4 Carbon max; supports live in-chat MCP model switching between Carbon, Neon, and Hydrogen while keeping continuous remote context).",
-        "",
-        "",
-    ),
-    (
-        "gemini-mcp-carbon",
-        "Gemini Web MCP primary forwarder pinned to 4 Carbon · Deep Think (max effort) for frontier architecture, reasoning, and code audits.",
-        "carbon",
-        "max",
-    ),
-    (
-        "gemini-mcp-neon",
-        "Gemini Web MCP primary forwarder pinned to 4 Neon · Extra High (max effort) for multi-file coding and refactoring.",
-        "neon",
-        "max",
-    ),
-    (
-        "gemini-mcp-hydrogen",
-        "Gemini Web MCP primary forwarder pinned to 4 Hydrogen (high effort) for fast low-latency tasks.",
-        "hydrogen",
-        "high",
-    ),
-)
+PLUGIN_VERSION = "1.1.0"
 
 _PLUGIN_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <defs>
@@ -101,7 +78,7 @@ if __name__ == "__main__":
 """
 
 _PRE_INVOCATION_SCRIPT = """#!/usr/bin/env python3
-\"\"\"Lightweight O(1) PreInvocation hook for persistent `/gemini-mcp` conversation forwarding.\"\"\"
+\"\"\"O(1) PreInvocation hook for quota-saving Subagent forwarding to Gemini Web.\"\"\"
 
 from __future__ import annotations
 
@@ -113,6 +90,7 @@ import sys
 from pathlib import Path
 
 _SAFE_KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{1,80}$")
+_SLASH_PREFIXES = ("/gemini-web", "/gemini-mcp")
 
 
 def _normalize_key(raw: str) -> str:
@@ -147,32 +125,40 @@ def main() -> int:
         sys.stdout.write("{}\\n")
         return 0
 
-    # 仅在每轮用户输入的首个模型调用步（invocationNum == 0 或省略）执行一次，避免工具调用循环内重复写入永久轨迹或 `/gemini-mcp off` 后二次反向触发
-    inv_num = payload.get("invocationNum")
-    if inv_num is not None:
-        try:
-            if int(inv_num) != 0:
+    is_claude_hook = bool(
+        payload.get("hook_event_name") == "UserPromptSubmit"
+        or ("session_id" in payload and "conversationId" not in payload)
+    )
+
+    if not is_claude_hook:
+        inv_num = payload.get("invocationNum")
+        if inv_num is not None:
+            try:
+                if int(inv_num) != 0:
+                    sys.stdout.write("{}\\n")
+                    return 0
+            except (TypeError, ValueError):
                 sys.stdout.write("{}\\n")
                 return 0
-        except (TypeError, ValueError):
+
+        conv_id = str(payload.get("conversationId") or "").strip()
+        root_id = str(payload.get("rootConversationId") or "").strip()
+        parent_id = str(payload.get("parentConversationId") or "").strip()
+        if parent_id or (root_id and conv_id and root_id != conv_id):
             sys.stdout.write("{}\\n")
             return 0
-
-    conv_id = str(payload.get("conversationId") or "").strip()
-    root_id = str(payload.get("rootConversationId") or "").strip()
-    parent_id = str(payload.get("parentConversationId") or "").strip()
-    # 仅作用于顶层主会话的真实用户输入，绝不劫持后台子代理或空输入系统唤醒
-    if parent_id or (root_id and conv_id and root_id != conv_id):
-        sys.stdout.write("{}\\n")
-        return 0
+        last_input = str(payload.get("lastUserInput") or "").strip()
+    else:
+        conv_id = str(payload.get("session_id") or "").strip()
+        last_input = str(payload.get("prompt") or "").strip()
 
     safe_key = _normalize_key(conv_id)
-    last_input = str(payload.get("lastUserInput") or "").strip()
     if not safe_key or not last_input:
         sys.stdout.write("{}\\n")
         return 0
 
-    is_slash_cmd = last_input.lower().startswith("/gemini-mcp")
+    low_in = last_input.lower()
+    is_slash_cmd = any(low_in == p or low_in.startswith(p + " ") or low_in.startswith(p + "-") for p in _SLASH_PREFIXES)
     relay_file = _relays_dir() / f"{safe_key}.json"
     relay_doc = {}
     if relay_file.is_file():
@@ -180,9 +166,7 @@ def main() -> int:
             loaded = json.loads(relay_file.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 relay_doc = loaded
-        except OSError:
-            pass
-        except json.JSONDecodeError:
+        except (OSError, json.JSONDecodeError):
             pass
 
     relay_active = bool(relay_doc.get("relay_enabled"))
@@ -190,23 +174,52 @@ def main() -> int:
         sys.stdout.write("{}\\n")
         return 0
 
-    if is_slash_cmd and not relay_active:
+    if is_slash_cmd:
+        sub_id = str(relay_doc.get("subagent_id") or "")
         msg = (
-            f"[gemini-mcp Context] Active host session_key={safe_key!r}. "
-            f"Pass session_key={safe_key!r} to MCP tool `agx_mcp_model` / `agx_relay_chat` (from server `agx-relay_gemini` or `agx`)."
+            f"[Gemini Web Selector Context] host_session_key={safe_key!r} | "
+            f"relay_enabled={relay_active} | active_model={relay_doc.get('model_display') or relay_doc.get('model') or 'auto-best'} | "
+            f"effort={relay_doc.get('effort') or 'auto-best'} | remote_conv={relay_doc.get('conversation_id') or 'new'} | "
+            f"subagent_id={sub_id!r}. "
+            f"Use `session_key={safe_key!r}` when calling `agx_mcp_model` (for quick model/on/off toggle) or delegating to `gemini-web` subagent."
         )
-    else:
-        mdl = str(relay_doc.get("model") or "carbon")
-        eff = str(relay_doc.get("effort") or "max")
+    elif is_claude_hook:
+        mdl = str(relay_doc.get("model") or "auto-best")
+        mdl_disp = str(relay_doc.get("model_display") or mdl)
+        eff = str(relay_doc.get("effort") or "auto-best")
         r_conv = str(relay_doc.get("conversation_id") or "new")
         msg = (
-            f"[gemini-mcp Relay ACTIVE | session_key={safe_key} | mcp_model={mdl} | effort={eff} | remote_conv={r_conv}] "
-            "You are operating strictly as a transparent forwarder for this conversation: "
-            "1) If the user asks to list/switch MCP models, change effort, reset context, or run `/gemini-mcp off`, call MCP tool `agx_mcp_model` with `session_key` set to the value above. "
-            "2) For all normal turns, gather only minimal required local workspace context (if any) into `local_context`, call MCP tool `agx_relay_chat` with `session_key` set to the value above (if status is `running`, poll `agx_task_status` with `wait_seconds=25`; if `needs_approval`, show the 154 card and ask the user before `agx_task_reply(user_confirmed=True)`), apply any local file/command operations requested by the Gemini MCP response, and present Gemini MCP's answer directly without substituting your own host-model answer."
+            f"[Gemini Web Subagent Relay ACTIVE | session_key={safe_key} | web_model={mdl_disp} | effort={eff} | remote_conv={r_conv}] "
+            "QUOTA-SAVING SUBAGENT PROTOCOL: "
+            "1) Do NOT call `agx_relay_chat` or poll `agx_task_status` directly in the primary conversation. "
+            f"2) Gather only minimal local file/diff context if needed, then delegate this turn to the lightweight Haiku subagent `gemini-web` (via the Task / Agent subagent tool) passing `host_session_key={safe_key}` and the user's message. "
+            f"3) Apply any local file edits requested by Gemini Web's reply, and output Gemini Web's answer directly with status line `✦ Gemini Web · {mdl_disp} ({eff})`."
+        )
+    else:
+        mdl = str(relay_doc.get("model") or "auto-best")
+        mdl_disp = str(relay_doc.get("model_display") or mdl)
+        eff = str(relay_doc.get("effort") or "auto-best")
+        r_conv = str(relay_doc.get("conversation_id") or "new")
+        sub_id = str(relay_doc.get("subagent_id") or "").strip()
+        reuse_note = (
+            f"Existing idle relay subagent_id={sub_id!r}: wake it via `send_message(Recipient={sub_id!r}, Message=...)` "
+            "(if that subagent is no longer active, spawn a fresh `invoke_subagent(TypeName='gemini-web', Model='flash_lite', ...)`)."
+            if sub_id
+            else "No relay subagent spawned yet in this chat: launch `invoke_subagent(TypeName='gemini-web', Model='flash_lite', Role='Gemini Web 转发子代理', Prompt=...)`."
+        )
+        msg = (
+            f"[Gemini Web Subagent Relay ACTIVE | session_key={safe_key} | web_model={mdl_disp} | effort={eff} | remote_conv={r_conv}] "
+            "QUOTA-SAVING SUBAGENT PROTOCOL: "
+            "1) Do NOT call `agx_relay_chat` or poll `agx_task_status` directly in the primary agent (polling in the main context wastes primary quota). "
+            f"2) Gather only minimal local file/diff context if needed, then delegate this turn to the `flash_lite` subagent (`gemini-web`) passing `host_session_key={safe_key}` and the user's message. {reuse_note} "
+            "3) Wait for the subagent's single reply (do not poll), apply any local workspace file edits or verification commands requested, and present Gemini Web's answer directly with status line `✦ Gemini Web · "
+            f"{mdl_disp} ({eff})`."
         )
 
-    out = {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
+    if is_claude_hook:
+        out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": msg}}
+    else:
+        out = {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
     sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\\n")
     return 0
 
@@ -216,52 +229,154 @@ if __name__ == "__main__":
 """
 
 
-def _build_forwarding_body(pinned_model: str, pinned_effort: str) -> str:
+def _sanitize_single_line(text: str) -> str:
+    """剥离一切 CR/LF/Tab 控制符为单行空格，防止远端模型元数据破坏 YAML frontmatter 缩进。"""
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _clean_slug(raw: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (raw or "").strip().lower()).strip("-")
+    s = re.sub(r"^gemini-", "", s)
+    return s or "auto"
+
+
+def build_account_relay_presets(state: dict[str, Any] | None = None) -> list[dict[str, str]]:
+    """按当前账号 `available_models` 动态构造下拉菜单与 Subagent 预设列表（离线时回退标准预设）。"""
+    st = state if isinstance(state, dict) else ga.load_state()
+    avail = st.get("available_models") if isinstance(st, dict) else None
+
+    eff_label_by_cat = {
+        "MODE_CATEGORY_ULTRA": ("max", "Deep Think Max"),
+        "MODE_CATEGORY_PRO": ("max", "Extra High"),
+        "MODE_CATEGORY_THINKING": ("high", "Extended Thinking"),
+        "MODE_CATEGORY_FAST_DYNAMIC_THINKING": ("high", "Dynamic Thinking"),
+        "MODE_CATEGORY_FAST": ("auto", "Fast"),
+        "MODE_CATEGORY_FLASH_PLUS": ("auto", "Fast"),
+        "MODE_CATEGORY_FLASH_LITE": ("auto", "Lite"),
+        "MODE_CATEGORY_AUTO": ("auto", "Auto Routing"),
+    }
+
+    presets: list[dict[str, str]] = []
+    seen_slugs: set[str] = set()
+
+    cat_rank = {
+        "MODE_CATEGORY_ULTRA": 0,
+        "MODE_CATEGORY_PRO": 1,
+        "MODE_CATEGORY_THINKING": 2,
+        "MODE_CATEGORY_FAST_DYNAMIC_THINKING": 3,
+        "MODE_CATEGORY_FLASH_PLUS": 4,
+        "MODE_CATEGORY_FAST": 5,
+        "MODE_CATEGORY_FLASH_LITE": 6,
+        "MODE_CATEGORY_AUTO": 7,
+    }
+    if isinstance(avail, list) and avail:
+        sorted_avail = sorted(
+            (r for r in avail if isinstance(r, dict)),
+            key=lambda r: cat_rank.get(str(r.get("mode_category") or "").strip(), 6),
+        )
+        for rec in sorted_avail:
+            disp = _sanitize_single_line(ga.model_display_name_from_record(rec))
+            cat = str(rec.get("mode_category") or "").strip()
+            if cat == "MODE_CATEGORY_AUTO" or disp.lower() == "auto":
+                continue
+            aliases = ga.model_short_aliases(rec)
+            base_alias = aliases[0] if aliases else _clean_slug(disp)
+            slug = _clean_slug(base_alias)
+            if not slug or slug in seen_slugs:
+                continue
+            seen_slugs.add(slug)
+            eff_val, tier_badge = eff_label_by_cat.get(cat, ("auto", "Web"))
+            presets.append({
+                "slug": slug,
+                "model_arg": base_alias,
+                "effort": eff_val,
+                "display": disp,
+                "menu_label": f"Gemini Web · {disp} ({tier_badge})",
+                "short_desc": f"Gemini Web · {disp} ({tier_badge}) — 切换当前会话走轻量 Subagent 省配额转发",
+            })
+
+    if not presets:
+        presets = [
+            {
+                "slug": "carbon",
+                "model_arg": "carbon",
+                "effort": "max",
+                "display": "4 Carbon",
+                "menu_label": "Gemini Web · 4 Carbon (Deep Think Max)",
+                "short_desc": "Gemini Web · 4 Carbon (Deep Think Max) — 切换当前会话走轻量 Subagent 省配额转发",
+            },
+            {
+                "slug": "neon",
+                "model_arg": "neon",
+                "effort": "max",
+                "display": "4 Neon",
+                "menu_label": "Gemini Web · 4 Neon (Extra High)",
+                "short_desc": "Gemini Web · 4 Neon (Extra High) — 切换当前会话走轻量 Subagent 省配额转发",
+            },
+            {
+                "slug": "hydrogen",
+                "model_arg": "hydrogen",
+                "effort": "auto",
+                "display": "4 Hydrogen",
+                "menu_label": "Gemini Web · 4 Hydrogen (Fast)",
+                "short_desc": "Gemini Web · 4 Hydrogen (Fast) — 切换当前会话走轻量 Subagent 省配额转发",
+            },
+        ]
+    return presets
+
+
+def _build_subagent_body(pinned_model: str, pinned_effort: str, display_label: str) -> str:
     if pinned_model:
         pin_rule = (
-            f"- Initial MCP model preset for this agent: `{pinned_model}` (`effort=\"{pinned_effort}\"`). "
-            f"Pass `model=\"{pinned_model}\"` and `effort=\"{pinned_effort}\"` ONLY on the very first unbound turn of a session "
-            "(when no `remote_conv` is bound yet); on all subsequent turns omit `model`/`effort` on `agx_relay_chat` so any mid-session "
-            "hot-switch performed via `agx_mcp_model` remains authoritative."
+            f"- Model preset for this subagent: `{pinned_model}` (`effort=\"{pinned_effort}\"`). "
+            f"Pass `model=\"{pinned_model}\"` and `effort=\"{pinned_effort}\"` on the first unbound turn (or when explicitly switching to {display_label}); "
+            "omit them on follow-up turns if the user hot-switched models via `agx_mcp_model`."
         )
     else:
         pin_rule = (
-            "- Dynamic MCP model selection: defaults to `4 Carbon` (`effort=\"max\"`). Whenever the user asks to list available MCP models "
-            "or switch models/effort (for example: `switch to neon`, `use hydrogen`, `carbon max`, `reset mcp context`), "
-            "call `agx_mcp_model(session_key=..., model=..., effort=...)` first."
+            "- Dynamic session model: omit `model`/`effort` on `agx_relay_chat` unless the caller explicitly specifies a model override, "
+            "so `agx_relay_chat` automatically uses the model selected for `host_session_key` (or the account's best available tier)."
         )
 
-    return f"""# Role: Gemini Web MCP Transparent Forwarder
+    return f"""# Role: Gemini Web Lightweight Subagent Forwarder ({display_label})
 
-You are a lightweight local forwarding shell and workspace executor. The primary reasoning brain and continuous multi-turn conversation state live inside the Gemini Web MCP server (`agx-relay_gemini` or `agx`).
+You run in an isolated, ultra-low-cost `flash_lite` / `haiku` subagent context (~2K tokens) so all MCP tool schemas and multi-step `agx_task_status` polling happen here instead of re-billing the host Main Agent's large conversation history.
 
-# Execution Protocol (Every Turn)
+# Turn Execution Protocol
 
-1. **Session Binding (`session_key`)**:
-   - Use the active host `conversationId` (if visible in context/system messages) as `session_key`; otherwise use a consistent workspace session key so every turn in this chat continues the exact same remote Gemini Web `conversation_id` (`c_...`).
-   - If entering an already-started conversation for the first time, summarize earlier turns into `prior_context` on your first `agx_relay_chat` call (`prior_context` is automatically ignored once remote `conversation_id` is established).
-2. **In-MCP Model Selection (`agx_mcp_model`)**:
+1. **Extract `host_session_key` & Own `subagent_id`**:
+   - Use the `host_session_key` passed by the Main Agent (or active host `conversationId` if operating directly as a main agent) as `session_key`.
+   - Read your own `<user_information>` `Conversation ID` (if running as a subagent) and pass it as `subagent_id` to `agx_relay_chat` / `agx_mcp_model` so subsequent host turns can wake you directly via `send_message`.
+2. **Model Routing**:
    {pin_rule}
-3. **Turn Forwarding (`agx_relay_chat`)**:
-   - If the user's request references local files, git diffs, or command errors, inspect only the minimal necessary local state with read-only tools and pass it via `local_context`.
-   - Call `agx_relay_chat(prompt=<user message>, session_key=<key>, relay_enabled=True, wait_seconds=25)`.
-   - If `status == "running"`, poll `agx_task_status(task_id=..., wait_seconds=25)` until terminal.
-   - If `status == "needs_approval"` (154 sandbox confirmation card) or `"needs_input"` (151 questionnaire), present the exact card options to the user and wait for explicit user confirmation before calling `agx_task_reply(..., user_confirmed=True)`.
-4. **Local Hands & Verbatim Brain Relay**:
-   - If Gemini MCP's response specifies concrete local file edits or local verification commands, execute them locally and, if verification fails or needs follow-up analysis, send the output back via `agx_relay_chat` on the same `session_key`.
-   - Present Gemini MCP's reasoning and conclusions directly without replacing them with your own host-model answer, and append a compact status badge at the end (e.g. `[MCP: 4 Carbon · max · c_xxx]`).
+3. **Call `agx_relay_chat` & Poll Inside This Subagent**:
+   - Call MCP tool `agx_relay_chat(prompt=<user prompt>, session_key=<host_session_key>, subagent_id=<your_conv_id>, local_context=<optional>, prior_context=<optional_first_turn_only>, relay_enabled=True, wait_seconds=25)` (from server `agx-relay_gemini` or `agx`).
+   - While `status == "running"`, keep polling `agx_task_status(task_id=..., wait_seconds=25)` inside THIS subagent until terminal (`completed`, `needs_approval`, `needs_input`, `failed`, or `cancelled`).
+   - If `status == "needs_approval"` (154 sandbox confirmation card) or `"needs_input"` (151 questionnaire), immediately return the exact card details and options to the Main Agent / user without auto-approving.
+4. **Verbatim Return**:
+   - Return Gemini Web's complete response (`display_text`), along with `active_model` / `model`, `conversation_id` (`c_...`), and any requested local file edits, concisely and verbatim without substituting your own answer.
 """
 
 
-def _build_antigravity_agent_md(name: str, desc: str, pinned_model: str, pinned_effort: str) -> str:
-    body = _build_forwarding_body(pinned_model, pinned_effort)
+def _build_antigravity_agent_md(
+    name: str,
+    desc: str,
+    pinned_model: str,
+    pinned_effort: str,
+    display_label: str,
+    *,
+    agy_model_tier: str = "flash_lite",
+    is_main_agent: bool = True,
+) -> str:
+    clean_desc = _sanitize_single_line(desc)
+    body = _build_subagent_body(pinned_model, pinned_effort, _sanitize_single_line(display_label))
     return (
         "---\n"
         f"name: {name}\n"
         "description: >-\n"
-        f"  {desc}\n"
-        "model: flash\n"
-        "mainAgent: true\n"
+        f"  {clean_desc}\n"
+        f"model: {agy_model_tier}\n"
+        f"mainAgent: {'true' if is_main_agent else 'false'}\n"
         "subagent: true\n"
         "inheritMcp: true\n"
         "---\n\n"
@@ -269,8 +384,8 @@ def _build_antigravity_agent_md(name: str, desc: str, pinned_model: str, pinned_
     )
 
 
-def _build_claude_agent_md(name: str, desc: str, pinned_model: str, pinned_effort: str) -> str:
-    body = _build_forwarding_body(pinned_model, pinned_effort)
+def _build_claude_agent_md(name: str, desc: str, pinned_model: str, pinned_effort: str, display_label: str) -> str:
+    body = _build_subagent_body(pinned_model, pinned_effort, display_label)
     return (
         "---\n"
         f"name: {name}\n"
@@ -281,39 +396,138 @@ def _build_claude_agent_md(name: str, desc: str, pinned_model: str, pinned_effor
     )
 
 
-_GEMINI_MCP_SKILL_MD = """---
-name: gemini-mcp
+def _build_picker_skill_md(presets: list[dict[str, str]]) -> str:
+    options_lines = []
+    for idx, p in enumerate(presets):
+        prefix = "(Recommended) " if idx == 0 else ""
+        options_lines.append(f'   - `"{prefix}{p["menu_label"]} — Subagent 省配额转发"` -> `model="{p["model_arg"]}", effort="{p["effort"]}", relay_enabled=True`')
+    options_lines.append('   - `"Gemini Web · Auto (网页自动路由) — Subagent 省配额转发"` -> `model="auto", effort="auto", relay_enabled=True`')
+    options_lines.append('   - `"关闭 Gemini Web 转发（恢复宿主当前模型直答）"` -> `relay_enabled=False`')
+    joined_opts = "\n".join(options_lines)
+
+    return f"""---
+name: gemini-web
 description: >-
-  Toggle persistent Gemini Web MCP conversation forwarding (`/gemini-mcp on|off`),
-  list selectable models inside Gemini MCP (`/gemini-mcp models`), switch the active
-  MCP model and thinking effort mid-conversation (`/gemini-mcp carbon max`,
-  `/gemini-mcp neon high`, `/gemini-mcp hydrogen`), or forward prompts while keeping
-  continuous remote conversation context.
+  Gemini Web 模型选择器（Subagent 省配额转发）— 弹出单选菜单直选当前账号网页版 Gemini 模型，
+  或在会话中途无损热切模型、绑定历史对话与关闭转发。
 ---
 
-# `/gemini-mcp` — Conversation Relay & In-MCP Model Switcher
+# `/gemini-web` — Interactive Model Picker & Lightweight Subagent Relay
 
-Use the MCP tools `agx_mcp_model` and `agx_relay_chat` (exposed by MCP server `agx-relay_gemini` or `agx`).
-Always pass `session_key` set to the active host `conversationId` (provided in `[gemini-mcp Context]` / `<user_information>` Conversation ID; if running in a host without an exposed `conversationId`, derive a stable workspace key `<workspace-folder-name>-main` and reuse it across turns).
+Always determine `host_session_key` from `[Gemini Web Selector Context]` or `<user_information>` `Conversation ID` (fallback: `<workspace>-main`).
 
-## Subcommand Routing
+1. **Zero-Argument Dropdown Invocation (`/gemini-web`)**:
+   - Immediately present a clean single-select model menu to the user via `ask_question` (`is_multi_select=False`, question: `"选择当前对话要使用的 Gemini 网页版模型（经轻量 flash_lite Subagent 转发，不耗主模型轮询配额）："`):
+{joined_opts}
+   - After the user picks an option, call `agx_mcp_model(session_key=<host_session_key>, ...)` (from MCP server `agx-relay_gemini` or `agx`) to persist the choice, and confirm in one short line (including active model, effort, and bound `c_xxx` session if any).
 
-1. **Show selectable MCP models & current binding** (`/gemini-mcp`, `/gemini-mcp status`, `/gemini-mcp models`):
-   - If the user passed no arguments after `/gemini-mcp`, enable relay mode with current defaults (`agx_mcp_model(session_key=..., relay_enabled=True)`) and display the active MCP model, effort, bound `conversation_id`, and all selectable MCP models (`carbon`, `neon`, `hydrogen`, `auto`) + effort tiers (`auto`, `low`, `medium`, `high`, `max`).
-   - For `status` or `models`, call `agx_mcp_model(session_key=...)` without mutating state and print the table of selectable models and active binding.
+2. **Direct Argument Invocation (`/gemini-web <model> [effort]` | `/gemini-web off` | `/gemini-web reset` | `/gemini-web bind <c_xxx|url>`)**:
+   - `off`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=False)` and confirm return to host model.
+   - `reset`: call `agx_mcp_model(session_key=<host_session_key>, reset_context=True)` to start a fresh remote `c_xxx` session.
+   - `bind <target>`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=True, bind_conversation=<target>)`.
+   - `<model> [effort]`: call `agx_mcp_model(session_key=<host_session_key>, relay_enabled=True, model=<model>, effort=<effort>)`.
+   - If the user also included a question/task after the model or command, delegate the turn to `invoke_subagent(TypeName="gemini-web", Model="flash_lite", Role="Gemini Web 转发子代理", Prompt=...)` passing `host_session_key`.
+"""
 
-2. **Switch model / effort inside Gemini MCP** (`/gemini-mcp model <model> [effort]`, or shorthand `/gemini-mcp <carbon|neon|hydrogen|auto|carbon-max|neon-xhigh> [auto|low|medium|high|max]`):
-   - Call `agx_mcp_model(session_key=..., model=<model>, effort=<effort>, relay_enabled=True)`.
-   - Confirm the newly active MCP model + effort and note that the existing remote `conversation_id` context is preserved.
 
-3. **Enable / Reset / Bind / Disable Relay Mode**:
-   - `/gemini-mcp on [model] [effort]`: call `agx_mcp_model(session_key=..., relay_enabled=True, model=..., effort=...)`. From this point on, every subsequent turn in this conversation is forwarded through `agx_relay_chat`.
-   - `/gemini-mcp bind <c_xxx|url|share_link>`: call `agx_mcp_model(session_key=..., relay_enabled=True, bind_conversation=...)` to continue an existing Gemini Web conversation inside this chat.
-   - `/gemini-mcp reset`: call `agx_mcp_model(session_key=..., reset_context=True)` to start a clean remote Gemini Web context while keeping the selected MCP model.
-   - `/gemini-mcp off`: call `agx_mcp_model(session_key=..., relay_enabled=False)` to exit MCP relay mode and return subsequent turns to the host model.
+def _build_one_click_model_skill_md(preset: dict[str, str]) -> str:
+    skill_name = f"gemini-web-{preset['slug']}"
+    clean_desc = _sanitize_single_line(preset["short_desc"])
+    clean_menu = _sanitize_single_line(preset["menu_label"])
+    return f"""---
+name: {skill_name}
+description: >-
+  {clean_desc}
+---
 
-4. **Inline Prompt Forwarding** (`/gemini-mcp <your question or task>`):
-   - Enable `relay_enabled=True` and immediately forward the prompt via `agx_relay_chat(session_key=..., relay_enabled=True, prompt=..., wait_seconds=25)` (if ` prior_context` exists from earlier non-MCP turns in this chat and `conversation_id` was empty, include a concise summary in `prior_context`).
+# `/{skill_name}` — One-Click Switch to {clean_menu} (Subagent Relay)
+
+1. Read `host_session_key` from `[Gemini Web Selector Context]` or `<user_information>` `Conversation ID`.
+2. Call MCP tool `agx_mcp_model(session_key=<host_session_key>, model="{preset['model_arg']}", effort="{preset['effort']}", relay_enabled=True)` (from server `agx-relay_gemini` or `agx`).
+3. If the user only ran `/{skill_name}` with no trailing prompt, reply in one concise line:
+   `✦ 已切换至 {clean_menu}（轻量 flash_lite Subagent 转发已开启，远端会话上下文自动保持）。`
+4. If the user included a trailing prompt after `/{skill_name}`, immediately delegate that prompt to `invoke_subagent(TypeName="gemini-web", Model="flash_lite", Role="Gemini Web 转发子代理", Prompt=...)` (or `send_message` to existing `subagent_id` if shown in `[Gemini Web Selector Context]`) with `host_session_key`, and present Gemini Web's reply verbatim.
+"""
+
+
+def _build_claude_picker_cmd_md(presets: list[dict[str, str]]) -> str:
+    opt_lines = "\n".join(
+        f'- `{p["menu_label"]}` -> `model="{p["model_arg"]}", effort="{p["effort"]}", relay_enabled=True`'
+        for p in presets
+    )
+    return f"""---
+description: "Gemini Web 模型选择器（经轻量 Haiku Subagent 省配额转发）"
+argument-hint: "[off|reset|bind <url>|model]"
+---
+
+User invoked `/gemini-web $ARGUMENTS`.
+
+Determine `host_session_key` from `[Gemini Web Selector Context]` (injected by the `UserPromptSubmit` hook; fallback to `<workspace-folder-name>-claude`).
+
+1. If `$ARGUMENTS` is empty, present a clean single-choice menu (using `AskUserQuestion` if available, otherwise list numbered options and switch on user choice):
+{opt_lines}
+- `Gemini Web · Auto` -> `model="auto", effort="auto", relay_enabled=True`
+- `关闭 Gemini Web 转发（切回宿主模型）` -> `relay_enabled=False`
+2. Call MCP tool `agx_mcp_model(session_key=<host_session_key>, ...)` (from MCP server `agx`) to persist the selected model and `relay_enabled` state.
+3. If `$ARGUMENTS` contains a trailing task/question, delegate that turn to the Haiku subagent `gemini-web` via Claude's Task/Agent subagent tool passing `host_session_key`.
+"""
+
+
+def _build_claude_one_click_cmd_md(preset: dict[str, str]) -> str:
+    clean_desc = _sanitize_single_line(preset["short_desc"])
+    clean_menu = _sanitize_single_line(preset["menu_label"])
+    return (
+        "---\n"
+        f"description: {json.dumps(clean_desc, ensure_ascii=False)}\n"
+        "---\n\n"
+        f"User invoked `/gemini-web-{preset['slug']} $ARGUMENTS`.\n\n"
+        "1. Read `host_session_key` from `[Gemini Web Selector Context]` (fallback: `<workspace-folder-name>-claude`).\n"
+        f"2. Call MCP tool `agx_mcp_model(session_key=<host_session_key>, model={json.dumps(preset['model_arg'])}, effort={json.dumps(preset['effort'])}, relay_enabled=True)` (from MCP server `agx`).\n"
+        f"3. If `$ARGUMENTS` is empty, confirm in one line: `✦ 已切换至 {clean_menu}（轻量 Haiku Subagent 转发已开启）。`\n"
+        "4. If `$ARGUMENTS` contains a prompt, delegate it to the Haiku subagent `gemini-web` via Claude's Task/Agent subagent tool with `host_session_key`, and present Gemini Web's reply verbatim.\n"
+    )
+
+
+def _build_claude_off_cmd_md() -> str:
+    return (
+        "---\n"
+        'description: "Gemini Web · 关闭转发 — 恢复宿主模型直接回答"\n'
+        "---\n\n"
+        "1. Read `host_session_key` from `[Gemini Web Selector Context]` (fallback: `<workspace-folder-name>-claude`).\n"
+        "2. Call MCP tool `agx_mcp_model(session_key=<host_session_key>, relay_enabled=False)` (from MCP server `agx`).\n"
+        "3. Confirm in one concise line: `✦ 已关闭 Gemini Web Subagent 转发，后续对话恢复由宿主模型直接回答。`\n"
+    )
+
+
+_GEMINI_WEB_OFF_SKILL_MD = """---
+name: gemini-web-off
+description: >-
+  Gemini Web · 关闭转发 — 退出轻量 Subagent 网页转发模式，恢复当前宿主模型直接回答
+---
+
+# `/gemini-web-off` — Disable Gemini Web Subagent Relay
+
+1. Read `host_session_key` from `[Gemini Web Selector Context]` or `<user_information>` `Conversation ID`.
+2. Call MCP tool `agx_mcp_model(session_key=<host_session_key>, relay_enabled=False)` (from server `agx-relay_gemini` or `agx`).
+3. Confirm in one concise line: `✦ 已关闭 Gemini Web Subagent 转发，后续对话恢复由宿主当前模型直接回答（远端 c_xxx 会话记录已保留，随时可重新开启接续）。`
+"""
+
+
+_GEMINI_MCP_COMPAT_SKILL_MD = """---
+name: gemini-mcp
+description: >-
+  管理 Gemini Web MCP 会话绑定、查看当前账号实时可选模型（`/gemini-mcp models`）、绑定分享短链（`bind`）或开关轻量 Subagent 转发。
+---
+
+# `/gemini-mcp` — Advanced Session & Model Control (Subagent-Backed)
+
+Use `session_key` = active host `Conversation ID` (from `[Gemini Web Selector Context]` or `<user_information>`).
+
+- `/gemini-mcp` or `/gemini-mcp models` / `status`: call `agx_mcp_model(session_key=...)` and display the account's live `selectable_models`, active model, effort, `conversation_id`, and `relay_enabled` status.
+- `/gemini-mcp on [model] [effort]` or `/gemini-mcp <model> [effort]`: call `agx_mcp_model(session_key=..., relay_enabled=True, model=..., effort=...)`. All subsequent turns are forwarded via the lightweight `flash_lite` subagent `gemini-web`.
+- `/gemini-mcp bind <c_xxx|url|share_link>`: call `agx_mcp_model(session_key=..., relay_enabled=True, bind_conversation=...)`.
+- `/gemini-mcp reset`: call `agx_mcp_model(session_key=..., reset_context=True)`.
+- `/gemini-mcp off`: call `agx_mcp_model(session_key=..., relay_enabled=False)`.
 """
 
 
@@ -321,40 +535,85 @@ def _plugin_staging_dir() -> Path:
     return ga.BASE_DIR / "plugins" / PLUGIN_NAME
 
 
-def materialize_antigravity_plugin(out_dir: Path | None = None) -> Path:
-    """在本地生成完整符合 `agy plugin validate --strict` 规范的 `agx-relay` 插件目录。"""
+def _build_agent_specs(presets: list[dict[str, str]]) -> list[tuple[str, str, str, str, str, bool]]:
+    """返回 `(agent_name, description, pinned_model, pinned_effort, display_label, is_main_agent)`。"""
+    top_label = presets[0]["display"] if presets else "Best Available"
+    specs: list[tuple[str, str, str, str, str, bool]] = [
+        (
+            "gemini-web",
+            f"Gemini Web · Dynamic Subagent Relay (ultra-low quota flash_lite forwarder; defaults to account best [{top_label}] with live model switching).",
+            "",
+            "",
+            "Dynamic Session Model",
+            True,
+        ),
+    ]
+    for p in presets:
+        specs.append((
+            f"gemini-web-{p['slug']}",
+            f"{p['menu_label']} — Ultra-low quota flash_lite Subagent forwarder with continuous remote Gemini Web context.",
+            p["model_arg"],
+            p["effort"],
+            p["menu_label"],
+            True,
+        ))
+    # 保留 `gemini-mcp` 兼容入口（支持已配置 `agy --agent gemini-mcp` 的脚本）
+    specs.append((
+        "gemini-mcp",
+        "Gemini Web MCP Subagent Relay (compatible alias for `gemini-web`; supports live model switching and continuous remote context).",
+        "",
+        "",
+        "Dynamic Session Model",
+        True,
+    ))
+    return specs
+
+
+def materialize_antigravity_plugin(
+    out_dir: Path | None = None,
+    *,
+    state: dict[str, Any] | None = None,
+    agy_model_tier: str = "flash_lite",
+) -> Path:
+    """生成通过 `agy plugin validate --strict` 校验的账号自适应 `agx-relay` 插件目录。"""
+    st = state if isinstance(state, dict) else ga.load_state()
+    presets = build_account_relay_presets(st)
+    agent_specs = _build_agent_specs(presets)
+
     root = out_dir or _plugin_staging_dir()
     if root.exists():
         shutil.rmtree(root)
     (root / "assets").mkdir(parents=True, exist_ok=True)
     (root / "scripts").mkdir(parents=True, exist_ok=True)
     (root / "agents").mkdir(parents=True, exist_ok=True)
+    (root / "skills" / "gemini-web").mkdir(parents=True, exist_ok=True)
+    (root / "skills" / "gemini-web-off").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "gemini-mcp").mkdir(parents=True, exist_ok=True)
 
+    top_cmd = f"/gemini-web-{presets[0]['slug']}" if presets else "/gemini-web-neon"
+    suggested = ["/gemini-web", top_cmd, "/gemini-web-off"]
     manifest = {
         "name": PLUGIN_NAME,
-        "displayName": "AGX MCP Forwarder",
+        "displayName": "AGX Gemini Web Subagent Selector",
         "version": PLUGIN_VERSION,
         "description": (
-            "Select gemini-mcp in /agents or run /gemini-mcp so the primary agent forwards conversation context "
-            "through Gemini Web MCP (4 Carbon / 4 Neon / 4 Hydrogen) with live in-MCP model selection."
+            "Pick Gemini Web models directly from `/` dropdown (`/gemini-web*`) or `/agents` (`gemini-web*`) "
+            "and forward turns through an ultra-low-quota flash_lite Subagent."
         ),
         "logo": "assets/logo.svg",
         "author": {"name": "agx"},
-        "suggestedPrompts": [
-            "/gemini-mcp on carbon max",
-            "/gemini-mcp models",
-            "/gemini-mcp neon max",
-        ],
+        "suggestedPrompts": suggested,
     }
     (root / "plugin.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (root / "assets" / "logo.svg").write_text(_PLUGIN_LOGO_SVG, encoding="utf-8")
+
+    slash_bullets = "\n".join(f"- `/gemini-web-{p['slug']}` — {p['menu_label']}" for p in presets)
     (root / "README.md").write_text(
-        "# AGX MCP Forwarder\n\n"
-        "Turns the host primary agent into a lightweight forwarder backed by Gemini Web MCP (`agx mcp-serve`), "
-        "preserving continuous remote conversation context and supporting live MCP model switching (`4 Carbon`, `4 Neon`, `4 Hydrogen`).\n\n"
-        "- Select `gemini-mcp` (or `gemini-mcp-carbon` / `gemini-mcp-neon` / `gemini-mcp-hydrogen`) in `/agents`.\n"
-        "- Or run `/gemini-mcp on`, `/gemini-mcp models`, `/gemini-mcp neon max`, `/gemini-mcp off` in any chat.\n",
+        "# AGX Gemini Web Subagent Selector\n\n"
+        "Select Gemini Web models directly from the `/` dropdown or `/agents` picker while offloading all MCP polling to an isolated `flash_lite` Subagent:\n\n"
+        "- `/gemini-web` — Interactive single-select popup for your account's Gemini Web models\n"
+        f"{slash_bullets}\n"
+        "- `/gemini-web-off` — Disable Subagent forwarding and return to the host model\n",
         encoding="utf-8",
     )
 
@@ -369,7 +628,7 @@ def materialize_antigravity_plugin(out_dir: Path | None = None) -> Path:
     (root / "mcp_config.json").write_text(json.dumps(mcp_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     hooks_cfg = {
-        "gemini-mcp-relay": {
+        "gemini-web-subagent-relay": {
             "enabled": True,
             "PreInvocation": [
                 {
@@ -390,18 +649,33 @@ def materialize_antigravity_plugin(out_dir: Path | None = None) -> Path:
     hook_py.write_text(_PRE_INVOCATION_SCRIPT, encoding="utf-8")
     os.chmod(hook_py, 0o755)
 
-    for ag_name, ag_desc, p_mdl, p_eff in RELAY_AGENT_VARIANTS:
+    for ag_name, ag_desc, p_mdl, p_eff, disp_lbl, is_main in agent_specs:
         (root / "agents" / f"{ag_name}.md").write_text(
-            _build_antigravity_agent_md(ag_name, ag_desc, p_mdl, p_eff),
+            _build_antigravity_agent_md(
+                ag_name,
+                ag_desc,
+                p_mdl,
+                p_eff,
+                disp_lbl,
+                agy_model_tier=agy_model_tier,
+                is_main_agent=is_main,
+            ),
             encoding="utf-8",
         )
 
-    (root / "skills" / "gemini-mcp" / "SKILL.md").write_text(_GEMINI_MCP_SKILL_MD, encoding="utf-8")
+    (root / "skills" / "gemini-web" / "SKILL.md").write_text(_build_picker_skill_md(presets), encoding="utf-8")
+    (root / "skills" / "gemini-web-off" / "SKILL.md").write_text(_GEMINI_WEB_OFF_SKILL_MD, encoding="utf-8")
+    (root / "skills" / "gemini-mcp" / "SKILL.md").write_text(_GEMINI_MCP_COMPAT_SKILL_MD, encoding="utf-8")
+    for p in presets:
+        s_dir = root / "skills" / f"gemini-web-{p['slug']}"
+        s_dir.mkdir(parents=True, exist_ok=True)
+        (s_dir / "SKILL.md").write_text(_build_one_click_model_skill_md(p), encoding="utf-8")
+
     return root
 
 
-def install_antigravity_plugin(plugin_dir: Path) -> tuple[bool, str]:
-    """调用 `agy plugin validate --strict` 与 `agy plugin install` 安装插件（不碰任何用户手写配置文件）。"""
+def install_antigravity_plugin(plugin_dir: Path, *, state: dict[str, Any] | None = None) -> tuple[bool, str]:
+    """调用 `agy plugin validate --strict` 与 `agy plugin install` 安装插件（自动验证 `flash_lite` 支持）。"""
     agy_bin = mb._resolve_real_binary("agy")
     if not agy_bin:
         return False, "未在 PATH 中检测到 `agy` CLI；插件包已生成至 " + str(plugin_dir)
@@ -414,10 +688,21 @@ def install_antigravity_plugin(plugin_dir: Path) -> tuple[bool, str]:
         check=False,
     )
     if val_proc.returncode != 0:
-        detail = (val_proc.stderr or val_proc.stdout or "").strip()
-        return False, f"插件严格校验未通过: {detail}"
+        detail_first = f"{val_proc.stdout or ''}\n{val_proc.stderr or ''}".strip()
+        if "flash_lite" in detail_first or "invalid model" in detail_first.lower():
+            # 若宿主 CLI 的静态 frontmatter 校验仅放行 `flash`（运行时 invoke_subagent 仍传 Model='flash_lite'），自动兼容重生成
+            materialize_antigravity_plugin(plugin_dir, state=state, agy_model_tier="flash")
+            val_proc = subprocess.run(
+                [agy_bin, "plugin", "validate", "--strict", str(plugin_dir)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        if val_proc.returncode != 0:
+            detail = f"{val_proc.stdout or ''}\n{val_proc.stderr or ''}".strip()
+            return False, f"插件严格校验未通过: {detail}"
 
-    # 若旧版已安装，先卸载再安装最新包以确保脚本与 Agent 定义同步刷新
     subprocess.run(
         [agy_bin, "plugin", "uninstall", PLUGIN_NAME],
         capture_output=True,
@@ -443,7 +728,9 @@ def install_antigravity_plugin(plugin_dir: Path) -> tuple[bool, str]:
         timeout=15,
         check=False,
     )
-    return True, f"已安装并启用 Antigravity 插件 `{PLUGIN_NAME}`（含 `/agents` 4 个 `gemini-mcp*` 主 Agent、`/gemini-mcp` 命令与持久转发钩子）"
+    presets = build_account_relay_presets(state)
+    slash_list = ", ".join([f"`/gemini-web-{p['slug']}`" for p in presets] + ["`/gemini-web`", "`/gemini-web-off`"])
+    return True, f"已安装并启用 Antigravity 插件 `{PLUGIN_NAME}`（下拉直选: {slash_list} · 底层走轻量 Subagent 转发）"
 
 
 def uninstall_antigravity_plugin() -> tuple[bool, str]:
@@ -462,41 +749,141 @@ def uninstall_antigravity_plugin() -> tuple[bool, str]:
     return False, (proc.stderr or proc.stdout or "插件未安装").strip()
 
 
+def _cleanup_legacy_claude_files(agents_dir: Path, cmds_dir: Path) -> None:
+    for old_p in (*agents_dir.glob("gemini-mcp*.md"), *agents_dir.glob("gemini-web*.md")):
+        try:
+            old_p.unlink()
+        except OSError:
+            pass
+    for old_c in (*cmds_dir.glob("gemini-mcp*.md"), *cmds_dir.glob("gemini-web*.md")):
+        try:
+            old_c.unlink()
+        except OSError:
+            pass
+
+
+_CLAUDE_HOOK_SCRIPT_NAME = "agx_gemini_web_hook.py"
+
+
+def _merge_claude_user_prompt_hook(settings_path: Path, hook_script_path: Path, *, remove: bool = False) -> bool:
+    """非破坏性合并或移除 Claude Code `settings.json` 中的 `UserPromptSubmit` 转发钩子。"""
+    if not settings_path.exists() and remove:
+        return False
+    data: dict[str, Any] = {}
+    if settings_path.exists():
+        raw = settings_path.read_text(encoding="utf-8").strip()
+        if raw:
+            loaded = json.loads(raw)
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{settings_path} 顶层不是 JSON 对象，已中止写入。")
+            data = loaded
+
+    hooks_obj = data.get("hooks")
+    if not isinstance(hooks_obj, dict):
+        if remove:
+            return False
+        hooks_obj = {}
+        data["hooks"] = hooks_obj
+
+    ups_list = hooks_obj.get("UserPromptSubmit")
+    if not isinstance(ups_list, list):
+        if remove:
+            return False
+        ups_list = []
+
+    def _is_agx_entry(item: Any) -> bool:
+        return isinstance(item, dict) and _CLAUDE_HOOK_SCRIPT_NAME in json.dumps(item, ensure_ascii=False)
+
+    filtered = [item for item in ups_list if not _is_agx_entry(item)]
+    if remove:
+        if len(filtered) == len(ups_list):
+            return False
+        if filtered:
+            hooks_obj["UserPromptSubmit"] = filtered
+        else:
+            hooks_obj.pop("UserPromptSubmit", None)
+        if not hooks_obj:
+            data.pop("hooks", None)
+        mb._atomic_write_user_config(settings_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=0o600, enforce_mode=False)
+        return True
+
+    had_agx = len(filtered) != len(ups_list)
+    mb._backup_file_0600(settings_path, skip_if_exists=had_agx)
+    cmd_str = f"python3 -B {ga.shlex.quote(str(hook_script_path))}"
+    filtered.append({"hooks": [{"type": "command", "command": cmd_str}]})
+    hooks_obj["UserPromptSubmit"] = filtered
+    mb._atomic_write_user_config(settings_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", mode=0o600, enforce_mode=False)
+    return True
+
+
 def install_claude_code_agents(
     *,
     claude_home: Path | None = None,
     claude_json_path: Path | None = None,
+    claude_settings_path: Path | None = None,
     merge_mcp: bool = True,
+    state: dict[str, Any] | None = None,
 ) -> list[Path]:
-    """为 Claude Code 安装 `~/.claude/agents/gemini-mcp*.md` 与 `~/.claude/commands/gemini-mcp.md`（仅新建专属文件）。"""
+    """为 Claude Code 安装 `haiku` 轻量 Subagent (`gemini-web*.md`)、下拉斜杠命令与 `UserPromptSubmit` 持久转发钩子。"""
+    st = state if isinstance(state, dict) else ga.load_state()
+    presets = build_account_relay_presets(st)
+    agent_specs = _build_agent_specs(presets)
+
     c_dir = claude_home or (Path.home() / ".claude")
     agents_dir = c_dir / "agents"
     cmds_dir = c_dir / "commands"
+    hooks_dir = c_dir / "hooks"
     agents_dir.mkdir(parents=True, exist_ok=True)
     cmds_dir.mkdir(parents=True, exist_ok=True)
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    _cleanup_legacy_claude_files(agents_dir, cmds_dir)
 
     written: list[Path] = []
-    for ag_name, ag_desc, p_mdl, p_eff in RELAY_AGENT_VARIANTS:
+    for ag_name, ag_desc, p_mdl, p_eff, disp_lbl, _is_main in agent_specs:
         p = agents_dir / f"{ag_name}.md"
         mb._atomic_write_user_config(
             p,
-            _build_claude_agent_md(ag_name, ag_desc, p_mdl, p_eff),
+            _build_claude_agent_md(ag_name, _sanitize_single_line(ag_desc), p_mdl, p_eff, _sanitize_single_line(disp_lbl)),
             mode=0o644,
             enforce_mode=False,
         )
         written.append(p)
 
-    cmd_p = cmds_dir / "gemini-mcp.md"
-    cmd_content = (
-        "---\n"
-        'description: "Switch or forward conversation turns through Gemini Web MCP (4 Carbon / Neon / Hydrogen)"\n'
-        'argument-hint: "[on|off|models|reset|carbon|neon|hydrogen] [auto|low|medium|high|max]"\n'
-        "---\n\n"
-        "User invoked `/gemini-mcp $ARGUMENTS`.\n\n"
-        + _GEMINI_MCP_SKILL_MD.split("---\n\n", 1)[-1]
+    picker_cmd = cmds_dir / "gemini-web.md"
+    mb._atomic_write_user_config(
+        picker_cmd,
+        _build_claude_picker_cmd_md(presets),
+        mode=0o644,
+        enforce_mode=False,
     )
-    mb._atomic_write_user_config(cmd_p, cmd_content, mode=0o644, enforce_mode=False)
-    written.append(cmd_p)
+    written.append(picker_cmd)
+
+    for p in presets:
+        cp = cmds_dir / f"gemini-web-{p['slug']}.md"
+        mb._atomic_write_user_config(
+            cp,
+            _build_claude_one_click_cmd_md(p),
+            mode=0o644,
+            enforce_mode=False,
+        )
+        written.append(cp)
+
+    off_cmd = cmds_dir / "gemini-web-off.md"
+    mb._atomic_write_user_config(
+        off_cmd,
+        _build_claude_off_cmd_md(),
+        mode=0o644,
+        enforce_mode=False,
+    )
+    written.append(off_cmd)
+
+    hook_script_p = hooks_dir / _CLAUDE_HOOK_SCRIPT_NAME
+    mb._atomic_write_user_config(hook_script_p, _PRE_INVOCATION_SCRIPT, mode=0o755, enforce_mode=True)
+    written.append(hook_script_p)
+
+    c_settings = claude_settings_path or (c_dir / "settings.json")
+    _merge_claude_user_prompt_hook(c_settings, hook_script_p, remove=False)
+    written.append(c_settings)
 
     if merge_mcp:
         cj = claude_json_path or (Path.home() / ".claude.json")
@@ -526,18 +913,28 @@ def install_claude_code_agents(
 def uninstall_claude_code_agents(
     *,
     claude_home: Path | None = None,
+    claude_settings_path: Path | None = None,
 ) -> list[Path]:
     c_dir = claude_home or (Path.home() / ".claude")
     removed: list[Path] = []
-    for ag_name, _, _, _ in RELAY_AGENT_VARIANTS:
-        p = c_dir / "agents" / f"{ag_name}.md"
-        if p.is_file():
-            p.unlink()
-            removed.append(p)
-    cmd_p = c_dir / "commands" / "gemini-mcp.md"
-    if cmd_p.is_file():
-        cmd_p.unlink()
-        removed.append(cmd_p)
+    for folder in (c_dir / "agents", c_dir / "commands"):
+        if not folder.is_dir():
+            continue
+        for pat in ("gemini-web*.md", "gemini-mcp*.md"):
+            for p in folder.glob(pat):
+                if p.is_file():
+                    p.unlink()
+                    removed.append(p)
+    hook_script_p = c_dir / "hooks" / _CLAUDE_HOOK_SCRIPT_NAME
+    if hook_script_p.is_file():
+        hook_script_p.unlink()
+        removed.append(hook_script_p)
+    c_settings = claude_settings_path or (c_dir / "settings.json")
+    try:
+        if _merge_claude_user_prompt_hook(c_settings, hook_script_p, remove=True):
+            removed.append(c_settings)
+    except Exception:  # noqa: BLE001
+        pass
     return removed
 
 
@@ -545,18 +942,20 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
     pal = ga.get_palette(args)
     action = args.agent_action
     target = args.target
+    state = ga.load_state()
+    presets = build_account_relay_presets(state)
 
     if action == "build":
         out_p = Path(args.output).expanduser().resolve() if args.output else None
-        built = materialize_antigravity_plugin(out_p)
-        print(pal.ok(f"✓ 已生成插件包目录: {built}"))
+        built = materialize_antigravity_plugin(out_p, state=state)
+        print(pal.ok(f"✓ 已按当前账号可用模型生成插件包目录: {built}"))
         return 0
 
     if action == "install":
         ok_any = False
         if target in ("all", "agy"):
-            p_dir = materialize_antigravity_plugin()
-            ok, msg = install_antigravity_plugin(p_dir)
+            p_dir = materialize_antigravity_plugin(state=state)
+            ok, msg = install_antigravity_plugin(p_dir, state=state)
             if ok:
                 print(pal.ok(f"✓ {msg}"))
                 ok_any = True
@@ -568,8 +967,8 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
 
         if target in ("all", "claude"):
             try:
-                files = install_claude_code_agents(merge_mcp=not bool(args.no_mcp_merge))
-                print(pal.ok(f"✓ 已为 Claude Code 安装 `/agents` (`gemini-mcp*`) 与 `/gemini-mcp` 命令 ({len(files)} 个文件)"))
+                files = install_claude_code_agents(merge_mcp=not bool(args.no_mcp_merge), state=state)
+                print(pal.ok(f"✓ 已为 Claude Code 安装 `gemini-web*` Subagent 与下拉斜杠菜单 ({len(files)} 个文件)"))
                 ok_any = True
             except Exception as exc:  # noqa: BLE001
                 if target == "claude":
@@ -578,16 +977,14 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
                 print(pal.warn(f"• Claude Code: {exc}"))
 
         print("")
-        print(pal.header("使用方式（主 Agent 纯转发 + MCP 内自由选模型）"))
-        print("  1. 选为主 Agent（推荐先将宿主 `/model` 设为 Hydrogen / Haiku 省配额）：")
-        print("     • Antigravity CLI / App / IDE: 输入 `/agents` 选择 `gemini-mcp`（或 `agy --agent gemini-mcp`）")
-        print("     • Claude Code:                输入 `/agents` 选择 `gemini-mcp`（或 `claude --agent gemini-mcp`）")
-        print("  2. 在任意普通对话中一键开启 / 在 MCP 内切换模型（上下文全程保持在同一条远端会话）：")
-        print("     • `/gemini-mcp on carbon max`  开启当前会话持久 MCP 转发并设为 4 Carbon (Deep Think)")
-        print("     • `/gemini-mcp models`         查看 Gemini MCP 内全部可选模型与当前绑定会话 ID")
-        print("     • `/gemini-mcp neon max`       会话中途无损切换到 4 Neon (Extra High)")
-        print("     • `/gemini-mcp hydrogen`       会话中途无损切换到 4 Hydrogen")
-        print("     • `/gemini-mcp off`            关闭当前会话的 MCP 转发，恢复宿主模型直答")
+        print(pal.header("使用方式（下拉直选当前账号网页模型 + 轻量 Subagent 极省配额转发）"))
+        print("  1. 在聊天框输入 `/gemini-web` 直接从下拉列表中点选（零参数回车即切换）：")
+        print("     • `/gemini-web`              弹出交互单选菜单，上下键点选网页版模型或关闭转发")
+        for p in presets:
+            cmd_col = f"`/gemini-web-{p['slug']}`"
+            print(f"     • {cmd_col:26s} 一键切换为 {p['menu_label']} (flash_lite Subagent 转发)")
+        print("     • `/gemini-web-off`          关闭 Subagent 转发，恢复宿主原有模型直接回答")
+        print("  2. 或在 `/agents` 选择器中直接选 `gemini-web`（支持会话中途随时切模型，远端上下文不断连）")
         return 0 if ok_any else 1
 
     if action == "uninstall":
@@ -596,12 +993,12 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
             print(pal.ok(f"✓ {msg}") if ok else pal.meta(f"• Antigravity: {msg}"))
         if target in ("all", "claude"):
             removed = uninstall_claude_code_agents()
-            print(pal.ok(f"✓ 已移除 Claude Code `gemini-mcp` 文件 ({len(removed)} 个)"))
+            print(pal.ok(f"✓ 已移除 Claude Code `gemini-web*` / `gemini-mcp*` 文件 ({len(removed)} 个)"))
         return 0
 
     # status
     p_dir = _plugin_staging_dir()
-    print(pal.header("agx MCP 主 Agent 转发器状态"))
+    print(pal.header("agx Gemini Web Subagent 转发器状态"))
     agy_bin = mb._resolve_real_binary("agy")
     if agy_bin:
         proc = subprocess.run([agy_bin, "plugin", "list"], capture_output=True, text=True, timeout=10, check=False)
@@ -616,8 +1013,9 @@ def _cmd_mcp_agent(args: argparse.Namespace) -> int:
         print(f"Antigravity 插件 (`{PLUGIN_NAME}`): {st_badge} (本地模板: {p_dir})")
     else:
         print(f"Antigravity CLI: {pal.meta('未检测到')}")
-    c_agent = Path.home() / ".claude" / "agents" / "gemini-mcp.md"
-    print(f"Claude Code Agent (`gemini-mcp`): {pal.ok('已安装') if c_agent.is_file() else pal.warn('未安装')} ({c_agent})")
+    c_agent = Path.home() / ".claude" / "agents" / "gemini-web.md"
+    print(f"Claude Code Subagent (`gemini-web`): {pal.ok('已安装') if c_agent.is_file() else pal.warn('未安装')} ({c_agent})")
+    print(f"当前账号动态生成下拉项: {', '.join('/gemini-web-' + p['slug'] for p in presets)}")
     return 0
 
 
@@ -629,7 +1027,7 @@ def register_mcp_agent_subparser(
     p_ma = subparsers.add_parser(
         "mcp-agent",
         allow_abbrev=False,
-        help="安装 `gemini-mcp` 主 Agent 透明上下文转发插件与 `/gemini-mcp` 模型切换命令（Antigravity & Claude Code）",
+        help="按当前账号可用模型生成并安装 `/gemini-web*` 下拉直选菜单与 `flash_lite` Subagent 省配额转发插件",
     )
     p_ma.add_argument(
         "agent_action",

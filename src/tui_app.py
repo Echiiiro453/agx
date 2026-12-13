@@ -64,7 +64,7 @@ TUI_SLASH_COMMANDS: tuple[tuple[str, str], ...] = (
     ("/md", "切换去 Markdown 清洗策略（auto/plain/raw）"),
     ("/markdown", "/md 的完整写法"),
     ("/mode", "切换上游通道（http/webchannel）"),
-    ("/feature", "切换 Agent 子模式（remy/janus/vesper）"),
+    ("/feature", "切换 Agent 子模式（auto/remy/janus/vesper/chat）"),
     ("/gw", "Vertex AI 网关控制（start/stop/status/key/rotate/snippet/copy）"),
     ("/gateway", "/gw 的完整写法"),
     ("/key", "查看、生成或轮换 Vertex AI 网关 API Key"),
@@ -189,6 +189,7 @@ class InteractivePickerState:
         self.multi_selected: dict[int, set[int]] = {}
         self.answers: dict[int, str] = {}
         self.editing_custom: bool = False
+        self.locale: str = ""
 
     def open(self, prompt: dict[str, Any]) -> None:
         self.prompt = prompt
@@ -398,7 +399,7 @@ class InteractivePickerState:
                 self.opt_idx = 0
                 return None
         ordered_answers = [self.answers[i] for i in range(len(qs))]
-        return isup.format_questionnaire_answer(qs, ordered_answers)
+        return isup.format_questionnaire_answer(qs, ordered_answers, locale=self.locale)
 
 
 def _fragments_width(frags: StyleAndTextTuples) -> int:
@@ -1117,7 +1118,8 @@ class GeminiTuiApp:
         )
         self.thinking_mode: str = getattr(args, "think", "expanded") or "expanded"
         self.markdown_mode: str = getattr(args, "markdown", "auto") or "auto"
-        self.timeout: int = int(getattr(args, "timeout", ga.DEFAULT_STREAM_TIMEOUT) or ga.DEFAULT_STREAM_TIMEOUT)
+        eff_stream_to = ga._get_effective_stream_timeout()
+        self.timeout: int = int(getattr(args, "timeout", None) or eff_stream_to)
         self.allow_unauth: bool = bool(getattr(args, "allow_unauth", False))
 
         self.conv_id: str = str(getattr(args, "conversation_id", None) or "")
@@ -1151,6 +1153,7 @@ class GeminiTuiApp:
         self.turns_history: list[dict[str, Any]] = []
         self.latest_prompts: list[dict[str, Any]] = []
         self.picker = InteractivePickerState()
+        self.picker.locale = ga._get_effective_locale(self.state)
         self.is_streaming: bool = False
         self.spinner_idx: int = 0
         self.active_cancel: threading.Event | None = None
@@ -1229,6 +1232,10 @@ class GeminiTuiApp:
                     "snlm0e",
                     "server_token",
                     "authuser",
+                    "page_path",
+                    "agent_supported",
+                    "account_locale",
+                    "gql_sub_signature",
                     "rpc_prefix",
                     "pa_host",
                     "graphql_xsrf",
@@ -2974,7 +2981,7 @@ class GeminiTuiApp:
                     "/think [模式]            切换思考展示并重绘（expanded / compact / off）",
                     "/md [auto|plain|raw]     切换去 Markdown 清洗模式",
                     "/mode [http|webchannel]  切换上游 BG3 通道",
-                    "/feature [remy|janus|vesper]  切换 Agent 子模式",
+                    "/feature [auto|remy|janus|vesper|chat]  切换 Agent 子模式",
                     "/resume [关键字/链接]    弹出 Gemini 网页全部历史会话选择器（实时打字过滤）",
                     "/copy [code|编号]        复制最新回复或指定代码块（默认可直接鼠标拖选复制）",
                     "/export [路径]           导出当前会话为 0600 Markdown（提问支持 @文件路径 内联）",
@@ -3192,12 +3199,15 @@ class GeminiTuiApp:
 
         if cmd_l == "/feature":
             if not arg:
-                self.add_notice("Agent 子模式", [f"当前: {self.feature_mode}（可选: remy / janus / vesper）"], level="info")
+                self.add_notice("Agent 子模式", [f"当前: {self.feature_mode}（可选: auto / remy / janus / vesper / chat）"], level="info")
                 return True
-            if arg.lower() not in ga.FEATURE_MODE_MAP:
-                self.add_notice("无效子模式", ["可选: remy / janus / vesper"], level="warn")
+            low_f = arg.lower()
+            if low_f == "auto":
+                low_f = ga._normalize_feature_mode_key("auto", self.state)
+            if low_f not in ga.FEATURE_MODE_MAP:
+                self.add_notice("无效子模式", ["可选: auto / remy / janus / vesper / chat"], level="warn")
                 return True
-            self.feature_mode = arg.lower()
+            self.feature_mode = low_f
             self.flash(f"Agent 子模式 -> {self.feature_mode}")
             self.touch()
             return True
@@ -3259,6 +3269,12 @@ class GeminiTuiApp:
                 self.state["defaults"] = new_defaults
                 ga.save_state(base_st)
                 ga.save_env_file(base_st)
+            try:
+                import user_config as _uc
+
+                _uc.clear_disk_defaults_keys(tuple(new_defaults.keys()))
+            except Exception:  # noqa: BLE001
+                pass
             self.add_notice(
                 "已保存全局默认配置",
                 [f"模型={self.current_model_display()} | effort={self.effort} | mode={self.mode}"],

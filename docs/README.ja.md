@@ -24,8 +24,8 @@
 Antigravity / Gemini の利用枠を 2 倍にできるよう agx を自動設定してください（ブラウザの cURL コピーと Tailscale 認証 URL のクリック時のみ一時停止）：
 
 1. agx リポジトリで `./install.sh` を実行し、`agx --help` を確認する。
-2. `agx login` を実行する（macOS/Linux ではローカル Chrome の `.google.com` セッションを自動検出し、期限切れ時の自動更新も有効化。未検出時のみ "Copy as cURL" にフォールバック）。同期後 `agx use -m carbon -e max --feature-mode remy` に固定する。
-3. `~/.gemini/config/mcp_config.json` に `"agx": {"command": "agx", "args": ["mcp-serve"]}` を既存設定を壊さずマージする。
+2. `agx login` を実行する（macOS/Linux ではローカル Chromium 系ブラウザの `.google.com` セッションを自動検出し、アカウントの契約ティアに合わせて最適な利用可能モデルを自動選択。プロキシや複数アカウント設定は `agx config` で変更可能）。
+3. `agx mcp-agent install` を実行して `/gemini-web*` ドロップダウンモデル選択＋軽量 `flash_lite` Subagent 転送プラグインを導入し、`~/.gemini/config/mcp_config.json` に `"agx": {"command": "agx", "args": ["mcp-serve"]}` を安全にマージする。
 4. Tailscale 経由のリモート HTTPS MCP も有効化する場合：`agx mcp-http start --daemon --idle-timeout 60` と `agx mcp-http funnel on` を実行し、`agx mcp-http token --ttl 30m` で公開 URL・30 分期限付きトークン・停止コマンド `tailscale funnel off` を出力する。
 ```
 
@@ -58,8 +58,8 @@ Google アカウントには IDE/CLI 枠（Antigravity / API）とは別に、�
 <img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Tailscale Funnel 公開強化型 HTTPS MCP（4 コマンド）**
 
 ```bash
-./install.sh && agx login && agx use -m carbon -e max --feature-mode remy
-agx mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (:8080 Caddy と競合なし)
+./install.sh && agx login
+agx mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (独立サブパス・他サービスと競合なし)
 agx mcp-http funnel on                          # /<192bit秘密パス> のみを HTTPS 443 h2 で公開
 agx mcp-http token --ttl 30m                    # 30 分自動失効トークン発行 (停止: tailscale funnel off)
 ```
@@ -67,7 +67,7 @@ agx mcp-http token --ttl 30m                    # 30 分自動失効トークン
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model` モデルセレクタ統合・TUI・CLI**
 
 ```bash
-agx mcp-agent install                            # `gemini-mcp` メイン Agent 転送プラグイン導入 (`/agents` 選択・`/gemini-mcp carbon|neon|hydrogen` で MCP 内モデル切替)
+agx mcp-agent install                            # `/gemini-web*` ドロップダウン直選＆軽量 `flash_lite` Subagent 省枠転送プラグイン導入 (`agx config` で設定可)
 agx gateway start --daemon                       # 127.0.0.1:18080 3プロトコル互換ゲートウェイ (OpenAI /v1・Anthropic /v1/messages・Vertex + ツール呼出合成)
 agx connect --show-secrets                       # Cursor / Cherry Studio / Cline 用モデルピッカー設定 (opencode/codex --write 対応)
 agx launch claude                                # 既存設定を汚さず Claude Code / `agx launch agy` の `/model` を agx 経由で起動

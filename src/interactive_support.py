@@ -263,10 +263,17 @@ def _parse_card_154(payload: Any, card_url: str = "") -> dict[str, Any] | None:
         return None
 
     if not options:
-        options = [
-            {"label": "允许", "value": "允许", "role": "primary", "done_label": "已允许"},
-            {"label": "不允许", "value": "不允许", "role": "secondary", "done_label": "已拒绝"},
-        ]
+        is_cjk = bool(re.search(r"[\u4e00-\u9fff]", f"{title} {warning}"))
+        if is_cjk:
+            options = [
+                {"label": "允许", "value": "允许", "role": "primary", "done_label": "已允许"},
+                {"label": "不允许", "value": "不允许", "role": "secondary", "done_label": "已拒绝"},
+            ]
+        else:
+            options = [
+                {"label": "Allow", "value": "Allow", "role": "primary", "done_label": "Allowed"},
+                {"label": "Deny", "value": "Deny", "role": "secondary", "done_label": "Denied"},
+            ]
     return {
         "kind": "action_card",
         "source": "card_154",
@@ -320,8 +327,8 @@ def extract_prompts_from_card_container(container: Any) -> list[dict[str, Any]]:
     return prompts
 
 
-def format_questionnaire_answer(questions: list[dict[str, Any]], answers: list[str]) -> str:
-    """按网页版 Gemini 真实提交协议格式化多题选择答案（与 hNvQHb 实测 turn[0] 一致）。"""
+def format_questionnaire_answer(questions: list[dict[str, Any]], answers: list[str], *, locale: str = "") -> str:
+    """按网页版 Gemini 真实提交协议格式化多题选择答案（自动按题目语言或账号 locale 适配中英文头部）。"""
     pairs: list[tuple[str, str]] = []
     for q, ans in zip(questions, answers):
         q_text = str(q.get("question") or "").strip()
@@ -330,7 +337,13 @@ def format_questionnaire_answer(questions: list[dict[str, Any]], answers: list[s
             pairs.append((q_text, a_text))
     if not pairs:
         return ""
-    header = f"回答了 {len(pairs)} 个问题"
+    sample_text = " ".join(f"{q} {a}" for q, a in pairs)
+    use_zh = locale.lower().startswith("zh") or bool(re.search(r"[\u4e00-\u9fff]", sample_text))
+    if use_zh:
+        header = f"回答了 {len(pairs)} 个问题"
+    else:
+        noun = "question" if len(pairs) == 1 else "questions"
+        header = f"Answered {len(pairs)} {noun}"
     blocks = [f"{q}\n{a}" for q, a in pairs]
     return header + "\n\n" + "\n\n".join(blocks)
 
@@ -653,12 +666,16 @@ def hydrate_summary_interactive_prompts(
 
 
 def _extract_share_title(share_url: str, timeout: int = 15) -> str:
-    """只读跟踪分享短链重定向并提取页面标题（严格限制 HTTPS 协议，去除 Gemini 前缀与控制字符）。"""
+    """只读跟踪分享短链重定向并提取页面标题（严格限制 HTTPS 协议，复用 curl -K 以继承 network.proxy 与 user_agent）。"""
     import agx_cli as ga
 
-    raw_html = ga.run_curl(
-        ["-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", share_url],
+    _, _, raw_html = ga.run_curl_request(
+        url=share_url,
+        method="GET",
+        follow_redirects=True,
         timeout=timeout,
+        https_only=True,
+        max_redirs=5,
     )
     if not raw_html:
         return ""
@@ -1193,7 +1210,9 @@ def run_interactive_picker_cli(
                     # 也允许用户直接输入自定义答案文本
                     answers.append(raw)
                     break
-        return format_questionnaire_answer(qs, answers)
+        import agx_cli as _ga
+
+        return format_questionnaire_answer(qs, answers, locale=_ga._get_effective_locale(_ga.load_state()))
 
     return None
 
@@ -1203,10 +1222,14 @@ MAX_AT_FILE_BYTES = 128 * 1024
 MAX_AT_TOTAL_BYTES = 256 * 1024
 _BLOCKED_FILE_NAMES = frozenset({
     "cookie.txt",
+    "config.json",
     "session.env",
     "session_state.json",
     "gateway_config.json",
     "gateway.env",
+    "mcp_http_config.json",
+    "mcp_http.log",
+    "mcp_http_audit.log",
     ".env",
     ".netrc",
     "id_rsa",
@@ -1245,6 +1268,19 @@ def _is_sensitive_local_path(resolved_path: Any) -> bool:
     parts_l = {p.lower() for p in resolved_path.parts}
     if ".ssh" in parts_l or ".aws" in parts_l or ".gnupg" in parts_l:
         return True
+    try:
+        import agx_cli as _ga
+
+        agx_dirs = {_ga.BASE_DIR.resolve()}
+        env_home = os.environ.get("AGX_HOME", "").strip()
+        if env_home:
+            agx_dirs.add(Path(env_home).expanduser().resolve())
+        rp = resolved_path.resolve()
+        for ad in agx_dirs:
+            if rp == ad or ad in rp.parents:
+                return True
+    except Exception:  # noqa: BLE001
+        pass
     return False
 
 

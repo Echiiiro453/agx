@@ -24,8 +24,8 @@
 請幫我在本機一鍵設定 agx 以實現 Antigravity / Gemini 額度翻倍（除需我在瀏覽器複製一次 cURL 或點擊一次 Tailscale 授權連結外全程自動完成）：
 
 1. 在 agx 儲存庫根目錄執行 `./install.sh`，並驗證 `agx --help` 可用。
-2. 直接執行 `agx login` 自動掃描本機 Chrome 的 `.google.com` 登入態並開啟過期無感續期（僅在未安裝 Chrome 或 Windows 下回退剪貼簿 "Copy as cURL"）；隨後執行 `agx use -m carbon -e max --feature-mode remy`。
-3. 將 `"agx": {"command": "agx", "args": ["mcp-serve"]}` 安全合併寫入 `~/.gemini/config/mcp_config.json`（保留原有的其他 MCP 設定）。
+2. 直接執行 `agx login` 自動掃描本機瀏覽器的 `.google.com` 登入態並開啟過期無感續期，自動依當前帳號訂閱檔位匹配最優模型（如需代理或多帳號可用 `agx config`）。
+3. 執行 `agx mcp-agent install` 安裝 `/gemini-web*` 下拉直選選單與 `flash_lite` Subagent 省配額轉發插件，並將 `"agx": {"command": "agx", "args": ["mcp-serve"]}` 安全合併寫入 `~/.gemini/config/mcp_config.json`。
 4. 如需同時開啟 Tailscale 公網 HTTPS MCP：執行 `agx mcp-http start --daemon --idle-timeout 60` 與 `agx mcp-http funnel on`，再用 `agx mcp-http token --ttl 30m` 輸出公網位址、30 分鐘限時權杖與關閉指令 `tailscale funnel off`。
 ```
 
@@ -58,8 +58,8 @@
 <img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Tailscale Funnel 公網加固 HTTPS MCP（4 行指令）**
 
 ```bash
-./install.sh && agx login && agx use -m carbon -e max --feature-mode remy
-agx mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (與 :8080 Caddy 零衝突)
+./install.sh && agx login
+agx mcp-http start --daemon --idle-timeout 60   # 127.0.0.1:18088 (獨立隱藏子路徑，零連接埠衝突)
 agx mcp-http funnel on                          # 僅將 /<192位隱藏路徑> 掛載至 HTTPS 443 h2
 agx mcp-http token --ttl 30m                    # 簽發 30 分鐘自動失效權杖 (關閉: tailscale funnel off)
 ```
@@ -67,7 +67,7 @@ agx mcp-http token --ttl 30m                    # 簽發 30 分鐘自動失效�
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **直接進入 `/model` 模型選擇器、終端機 TUI 與安全防線**
 
 ```bash
-agx mcp-agent install                            # 安裝 `gemini-mcp` 主 Agent 透明轉發插件 (`/agents` 選擇或 `/gemini-mcp carbon|neon|hydrogen` 熱切 MCP 模型)
+agx mcp-agent install                            # 安裝 `/gemini-web*` 下拉直選選單與 `flash_lite` Subagent 省配額轉發插件 (`agx config` 自訂代理/多帳號)
 agx gateway start --daemon                       # 本機 127.0.0.1:18080 三協議閘道 (OpenAI /v1 + Anthropic /v1/messages + Vertex + 雙向工具呼叫)
 agx connect --show-secrets                       # 輸出 Cursor / Cherry Studio / Cline 模型選擇器參數 (支援 opencode/codex --write)
 agx launch claude                                # 零污染隔離啟動 Claude Code / `agx launch agy` 單會話接管 `/model`

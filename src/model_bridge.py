@@ -32,7 +32,7 @@ from typing import Any, Callable
 import agx_cli as ga
 
 
-# 模型选择器优先展示的高辨识度模型条目（支持直接从下拉框点选思考强度档位）
+# 离线/冷启动回退预设目录（当已同步账号 otAQ7b `available_models` 时，优先按当前账号真实拥有的模型动态生成选择器条目）
 SELECTOR_PRIMARY_MODELS: tuple[tuple[str, str, str, str], ...] = (
     ("gemini-4-carbon-max", "Gemini 4 Carbon · Deep Think (Max)", "4 Carbon with max Deep Think effort", "MODE_CATEGORY_ULTRA"),
     ("gemini-4-carbon", "Gemini 4 Carbon (High / Ultra)", "4 Carbon frontier architecture & reasoning model", "MODE_CATEGORY_ULTRA"),
@@ -42,18 +42,112 @@ SELECTOR_PRIMARY_MODELS: tuple[tuple[str, str, str, str], ...] = (
     ("gemini-auto", "Gemini Auto", "Automatic Gemini Web routing", "MODE_CATEGORY_AUTO"),
 )
 
-# 跨生态客户端（Claude Code / Codex / OpenAI 兼容工具）内置子调用模型的自动档位路由
-EXTERNAL_MODEL_FAMILY_ALIASES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"^claude-.*opus", re.IGNORECASE), "gemini-4-carbon"),
-    (re.compile(r"^claude-.*sonnet", re.IGNORECASE), "gemini-4-neon"),
-    (re.compile(r"^claude-.*haiku", re.IGNORECASE), "gemini-4-hydrogen"),
-    (re.compile(r"^(?:o1|o3|gpt-5)(?:$|[-_])", re.IGNORECASE), "gemini-4-carbon"),
-    (re.compile(r"^gpt-4\.1-(?:mini|nano)", re.IGNORECASE), "gemini-4-hydrogen"),
-    (re.compile(r"^gpt-4o-mini", re.IGNORECASE), "gemini-4-hydrogen"),
-    (re.compile(r"^(?:gpt-4|o4-mini)", re.IGNORECASE), "gemini-4-neon"),
-    (re.compile(r"^deepseek-reasoner", re.IGNORECASE), "gemini-4-carbon-max"),
-    (re.compile(r"^deepseek-chat", re.IGNORECASE), "gemini-4-neon"),
+# 跨生态客户端（Claude Code / Codex / OpenAI 兼容工具）模型家族 -> 抽象能力档位（flagship / coding / fast）
+EXTERNAL_MODEL_TIER_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^claude-.*opus", re.IGNORECASE), "flagship"),
+    (re.compile(r"^claude-.*sonnet", re.IGNORECASE), "coding"),
+    (re.compile(r"^claude-.*haiku", re.IGNORECASE), "fast"),
+    (re.compile(r"^(?:o1|o3|gpt-5)(?:$|[-_])", re.IGNORECASE), "flagship"),
+    (re.compile(r"^gpt-4\.1-(?:mini|nano)", re.IGNORECASE), "fast"),
+    (re.compile(r"^gpt-4o-mini", re.IGNORECASE), "fast"),
+    (re.compile(r"^(?:gpt-4|o4-mini)", re.IGNORECASE), "coding"),
+    (re.compile(r"^deepseek-reasoner", re.IGNORECASE), "flagship"),
+    (re.compile(r"^deepseek-chat", re.IGNORECASE), "coding"),
 )
+
+
+def _selector_slug_from_display(display_name: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", (display_name or "").strip().lower()).strip("-")
+    if not cleaned:
+        return ""
+    return cleaned if cleaned.startswith("gemini-") else f"gemini-{cleaned}"
+
+
+def build_account_selector_models(state: dict[str, Any] | None = None) -> list[tuple[str, str, str, str]]:
+    """根据当前登录账号 `available_models` 动态生成模型选择器条目（非 Ultra 账号不强塞无法调用的 Ultra 条目）。"""
+    st = state if isinstance(state, dict) else ga.load_state()
+    avail = st.get("available_models") if isinstance(st, dict) else None
+    if not isinstance(avail, list) or not avail:
+        return list(SELECTOR_PRIMARY_MODELS)
+
+    ucfg = ga._load_user_cfg()
+    expose_presets = bool(((ucfg.get("gateway") or {}).get("expose_preset_aliases", True)))
+    owned_cats = {
+        str(r.get("mode_category") or "").strip()
+        for r in avail
+        if isinstance(r, dict) and str(r.get("mode_category") or "").strip()
+    }
+    items: list[tuple[str, str, str, str]] = []
+    seen: set[str] = set()
+
+    def _add(slug: str, disp: str, desc: str, cat: str) -> None:
+        if slug and slug not in seen:
+            seen.add(slug)
+            items.append((slug, disp, desc, cat))
+
+    cat_rank = {
+        "MODE_CATEGORY_ULTRA": 0,
+        "MODE_CATEGORY_PRO": 1,
+        "MODE_CATEGORY_THINKING": 2,
+        "MODE_CATEGORY_FAST_DYNAMIC_THINKING": 3,
+        "MODE_CATEGORY_FLASH_PLUS": 4,
+        "MODE_CATEGORY_FAST": 5,
+        "MODE_CATEGORY_FLASH_LITE": 6,
+        "MODE_CATEGORY_AUTO": 7,
+    }
+    sorted_avail = sorted(
+        (r for r in avail if isinstance(r, dict)),
+        key=lambda r: cat_rank.get(str(r.get("mode_category") or "").strip(), 6),
+    )
+    for rec in sorted_avail:
+        raw_disp = ga.model_display_name_from_record(rec)
+        slug = _selector_slug_from_display(raw_disp)
+        if not slug:
+            continue
+        cat = str(rec.get("mode_category") or "").strip()
+        desc = str(rec.get("description") or raw_disp).strip()
+        prefixed_disp = raw_disp if raw_disp.lower().startswith("gemini") else f"Gemini {raw_disp}"
+        if cat == "MODE_CATEGORY_ULTRA":
+            _add(f"{slug}-max", f"{prefixed_disp} · Deep Think (Max)", f"{raw_disp} with max Deep Think effort", cat)
+            _add(slug, f"{prefixed_disp} (Ultra)", desc, cat)
+        elif cat in ("MODE_CATEGORY_PRO", "MODE_CATEGORY_THINKING", "MODE_CATEGORY_FAST_DYNAMIC_THINKING"):
+            _add(f"{slug}-xhigh", f"{prefixed_disp} · Extra High", f"{raw_disp} with Extra High reasoning effort", cat)
+            _add(slug, f"{prefixed_disp} (Pro)", desc, cat)
+        elif cat in ("MODE_CATEGORY_FAST", "MODE_CATEGORY_FLASH_PLUS", "MODE_CATEGORY_FLASH_LITE"):
+            _add(slug, f"{prefixed_disp} (Fast)", desc, cat)
+        else:
+            _add(slug, prefixed_disp, desc, cat)
+
+    if expose_presets:
+        for p_slug, p_disp, p_desc, p_cat in SELECTOR_PRIMARY_MODELS:
+            if p_cat == "MODE_CATEGORY_AUTO" or (not owned_cats) or (p_cat in owned_cats):
+                _add(p_slug, p_disp, p_desc, p_cat)
+
+    return items or list(SELECTOR_PRIMARY_MODELS)
+
+
+def resolve_tier_selector_slug(tier: str, state: dict[str, Any] | None = None) -> str:
+    """将抽象档位（`flagship` / `coding` / `fast`）解析为当前账号配置或实时可用的最佳模型选择器 ID。"""
+    norm_tier = (tier or "flagship").strip().lower()
+    ucfg = ga._load_user_cfg()
+    tm = ucfg.get("tier_mapping") if isinstance(ucfg.get("tier_mapping"), dict) else {}
+    configured = str(tm.get(norm_tier) or "auto").strip()
+    if configured and configured.lower() != "auto":
+        return configured
+
+    selector_items = build_account_selector_models(state)
+    if norm_tier == "flagship":
+        pref_cats = ("MODE_CATEGORY_ULTRA", "MODE_CATEGORY_PRO", "MODE_CATEGORY_THINKING", "MODE_CATEGORY_FAST_DYNAMIC_THINKING", "MODE_CATEGORY_FAST")
+    elif norm_tier == "coding":
+        pref_cats = ("MODE_CATEGORY_PRO", "MODE_CATEGORY_ULTRA", "MODE_CATEGORY_THINKING", "MODE_CATEGORY_FAST_DYNAMIC_THINKING", "MODE_CATEGORY_FAST")
+    else:
+        pref_cats = ("MODE_CATEGORY_FAST", "MODE_CATEGORY_FLASH_PLUS", "MODE_CATEGORY_FLASH_LITE", "MODE_CATEGORY_AUTO", "MODE_CATEGORY_PRO")
+
+    for cat in pref_cats:
+        for slug, _disp, _desc, item_cat in selector_items:
+            if item_cat == cat:
+                return slug
+    return selector_items[0][0] if selector_items else "gemini-auto"
 
 # 模型名末尾携带的可选思考档位后缀（仅当剥离后缀后仍是合法模型名时生效）
 EFFORT_SUFFIX_RULES: tuple[tuple[str, str], ...] = (
@@ -143,9 +237,9 @@ def split_model_and_effort_suffix(
     返回: `(bg3_model_arg, mode_id, canonical_selector_id, inferred_effort, base_canonical)`。
     """
     cleaned = strip_provider_prefix(raw_model)
-    for pat, mapped in EXTERNAL_MODEL_FAMILY_ALIASES:
+    for pat, tier_name in EXTERNAL_MODEL_TIER_RULES:
         if pat.search(cleaned):
-            cleaned = mapped
+            cleaned = resolve_tier_selector_slug(tier_name)
             break
 
     low = re.sub(r"[\s_]+", "-", cleaned.lower())
@@ -165,8 +259,9 @@ def split_model_and_effort_suffix(
 
 def build_unified_models_payload(
     vertex_models: list[dict[str, Any]],
+    state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """生成同时兼容 OpenAI (`object: list`, `data: [...]`)、Anthropic (`data`, `has_more`) 与 Gemini (`models`) 的模型目录。"""
+    """生成同时兼容 OpenAI (`object: list`, `data: [...]`)、Anthropic (`data`, `has_more`) 与 Gemini (`models`) 的动态账号模型目录。"""
     created_ts = 1767225600  # 2026-01-01T00:00:00Z
     created_iso = "2026-01-01T00:00:00Z"
     data_items: list[dict[str, Any]] = []
@@ -191,7 +286,7 @@ def build_unified_models_payload(
             "max_output_tokens": 65536,
         })
 
-    for slug, disp, desc, _cat in SELECTOR_PRIMARY_MODELS:
+    for slug, disp, desc, _cat in build_account_selector_models(state):
         _add_item(slug, disp, desc)
 
     for vm in vertex_models:
@@ -1147,9 +1242,9 @@ def _atomic_write_user_config(path: Path, content: str, mode: int = 0o600, *, en
     os.replace(str(tmp), str(real_path))
 
 
-def build_opencode_provider_block(base_url: str, api_key: str) -> dict[str, Any]:
+def build_opencode_provider_block(base_url: str, api_key: str, state: dict[str, Any] | None = None) -> dict[str, Any]:
     models_obj: dict[str, Any] = {}
-    for slug, disp, _desc, _cat in SELECTOR_PRIMARY_MODELS:
+    for slug, disp, _desc, _cat in build_account_selector_models(state):
         models_obj[slug] = {
             "name": f"agx · {disp}",
             "tool_call": True,
@@ -1161,7 +1256,7 @@ def build_opencode_provider_block(base_url: str, api_key: str) -> dict[str, Any]
         }
     return {
         "npm": "@ai-sdk/openai-compatible",
-        "name": "agx (Gemini Web Agent)",
+        "name": "agx (Gemini Web)",
         "options": {
             "baseURL": f"{base_url.rstrip('/')}/v1",
             "apiKey": api_key,
@@ -1208,19 +1303,20 @@ _CODEX_BEGIN_MARK = "# >>> agx-model-provider begin >>>"
 _CODEX_END_MARK = "# <<< agx-model-provider end <<<"
 
 
-def build_codex_toml_block(base_url: str) -> str:
+def build_codex_toml_block(base_url: str, state: dict[str, Any] | None = None) -> str:
     v1_url = f"{base_url.rstrip('/')}/v1"
+    best_slug = resolve_tier_selector_slug("flagship", state)
     return (
         f"{_CODEX_BEGIN_MARK}\n"
         "[model_providers.agx]\n"
-        'name = "agx (Gemini Web Agent)"\n'
+        'name = "agx (Gemini Web)"\n'
         f'base_url = "{v1_url}"\n'
         'env_key = "AGX_API_KEY"\n'
         'wire_api = "responses"\n'
         "\n"
         "[profiles.agx]\n"
         'model_provider = "agx"\n'
-        'model = "gemini-4-carbon-max"\n'
+        f'model = "{best_slug}"\n'
         f"{_CODEX_END_MARK}\n"
     )
 
@@ -1265,6 +1361,9 @@ def render_connect_guide(
     """渲染各客户端把 `agx` 加入底部模型选择器或 `/model` 菜单的配置说明。"""
     key_disp = api_key if show_secrets else (ga.mask_secret(api_key, False) if api_key else "<YOUR_AGX_GATEWAY_KEY>")
     v1_url = f"{base_url.rstrip('/')}/v1"
+    st = ga.load_state()
+    dyn_ids = " | ".join(slug for slug, _d, _desc, _c in build_account_selector_models(st)[:6])
+    flagship_disp = next((d for s, d, _desc, _c in build_account_selector_models(st) if s == resolve_tier_selector_slug("flagship", st)), "Gemini Best")
     sections: list[str] = []
 
     if target in ("all", "cursor", "cherry-studio"):
@@ -1273,7 +1372,7 @@ def render_connect_guide(
             "  协议类型:          OpenAI Compatible (兼容 DeepSeek-R1 reasoning_content 思考流)\n"
             f"  Base URL:          {v1_url}\n"
             f"  API Key:           {key_disp}\n"
-            "  可选模型 ID:       gemini-4-carbon-max | gemini-4-carbon | gemini-4-neon-xhigh | gemini-4-neon | gemini-4-hydrogen"
+            f"  当前账号可选模型:   {dyn_ids}"
         )
 
     if target in ("all", "opencode"):
@@ -1281,7 +1380,7 @@ def render_connect_guide(
             "OpenCode (`/models` 菜单与现有提供商并排热切):\n"
             "  一键写入配置:      agx connect opencode --write\n"
             "  回滚移除配置:      agx connect opencode --remove\n"
-            "  使用方式:          启动 `opencode` 后输入 `/models`，直接选择 `agx · Gemini 4 Carbon · Deep Think (Max)`"
+            f"  使用方式:          启动 `opencode` 后输入 `/models`，直接选择 `agx · {flagship_disp}`"
         )
 
     if target in ("all", "codex"):
@@ -1409,21 +1508,26 @@ def build_launch_command_and_env(
         cmd.extend(extra_args)
         return cmd, env
 
+    st = ga.load_state()
+    flagship_slug = resolve_tier_selector_slug("flagship", st)
+    coding_slug = resolve_tier_selector_slug("coding", st)
+    fast_slug = resolve_tier_selector_slug("fast", st)
+
     if target == "claude":
         bin_path = _resolve_real_binary("claude")
         if not bin_path:
             raise FileNotFoundError("未在 PATH 中找到 `claude` (Claude Code CLI)。")
         iso_dir = _prepare_isolated_claude_dir()
-        primary_mdl = model_override or "gemini-4-carbon-max"
+        primary_mdl = model_override or flagship_slug
         env["CLAUDE_CONFIG_DIR"] = str(iso_dir)
         env["ANTHROPIC_BASE_URL"] = base_url
         env["ANTHROPIC_AUTH_TOKEN"] = api_key
         env.pop("ANTHROPIC_API_KEY", None)
         env["ANTHROPIC_MODEL"] = primary_mdl
-        env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = "gemini-4-carbon-max"
-        env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = "gemini-4-neon-xhigh"
-        env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = "gemini-4-hydrogen"
-        env["CLAUDE_CODE_SUBAGENT_MODEL"] = "gemini-4-hydrogen"
+        env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = flagship_slug
+        env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = coding_slug
+        env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = fast_slug
+        env["CLAUDE_CODE_SUBAGENT_MODEL"] = fast_slug
         cmd = [bin_path]
         if model_override:
             cmd.extend(["--model", model_override])
@@ -1434,7 +1538,7 @@ def build_launch_command_and_env(
         bin_path = _resolve_real_binary("codex")
         if not bin_path:
             raise FileNotFoundError("未在 PATH 中找到 `codex` (OpenAI Codex CLI)。")
-        primary_mdl = model_override or "gemini-4-carbon-max"
+        primary_mdl = model_override or flagship_slug
         env["AGX_API_KEY"] = api_key
         env["OPENAI_BASE_URL"] = v1_url
         cmd = [
@@ -1453,10 +1557,10 @@ def build_launch_command_and_env(
         bin_path = _resolve_real_binary("opencode")
         if not bin_path:
             raise FileNotFoundError("未在 PATH 中找到 `opencode`。")
-        primary_mdl = model_override or "agx/gemini-4-carbon-max"
+        primary_mdl = model_override or f"agx/{flagship_slug}"
         if "/" not in primary_mdl:
             primary_mdl = f"agx/{primary_mdl}"
-        inline_cfg = json.dumps({"provider": {"agx": build_opencode_provider_block(base_url, api_key)}}, ensure_ascii=False)
+        inline_cfg = json.dumps({"provider": {"agx": build_opencode_provider_block(base_url, api_key, st)}}, ensure_ascii=False)
         env["OPENCODE_CONFIG_CONTENT"] = inline_cfg
         cmd = [bin_path, "-m", primary_mdl]
         cmd.extend(extra_args)

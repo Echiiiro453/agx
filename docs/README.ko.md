@@ -24,8 +24,8 @@
 Antigravity / Gemini 쿼터를 2배로 활용할 수 있도록 내 컴퓨터에 agx를 자동 설정해 주세요(브라우저 cURL 복사 및 Tailscale 승인 링크 클릭 시에만 일시 중지):
 
 1. agx 저장소에서 `./install.sh`를 실행하고 `agx --help`를 확인합니다.
-2. `agx login`을 실행합니다(macOS/Linux에서는 로컬 Chrome의 `.google.com` 로그인 세션을 자동 감지하고 만료 시 자동 갱신을 활성화하며, 필요한 경우에만 "Copy as cURL"로 폴백). 동기화 후 `agx use -m carbon -e max --feature-mode remy`로 고정합니다.
-3. `~/.gemini/config/mcp_config.json`에 `"agx": {"command": "agx", "args": ["mcp-serve"]}`를 기존 MCP 설정을 유지한 채 병합합니다.
+2. `agx login`을 실행합니다(macOS/Linux에서 로컬 브라우저 `.google.com` 로그인 세션을 자동 감지하고 계정 구독 등급에 맞는 최적 모델을 자동 선택하며, 프록시/다중 계정은 `agx config`로 설정 가능).
+3. `agx mcp-agent install`로 `/gemini-web*` 드롭다운 모델 선택기 및 경량 `flash_lite` Subagent 쿼터 절약 전달 플러그인을 설치하고 `~/.gemini/config/mcp_config.json`에 `"agx": {"command": "agx", "args": ["mcp-serve"]}`를 병합합니다.
 4. Tailscale 원격 HTTPS MCP도 필요하면 `agx mcp-http start --daemon --idle-timeout 60` 및 `agx mcp-http funnel on`을 실행하고, `agx mcp-http token --ttl 30m`으로 공인 URL, 30분 단기 토큰, 종료 명령 `tailscale funnel off`를 출력합니다.
 ```
 
@@ -58,8 +58,8 @@ Google 계정은 IDE/CLI 쿼터(Antigravity / API)와 별개로 독립된 **Gemi
 <img src="../assets/tailscale.svg" width="16" height="16" align="absmiddle" /> **Tailscale Funnel 공인 보안 HTTPS MCP (4줄 명령)**
 
 ```bash
-./install.sh && agx login && agx use -m carbon -e max --feature-mode remy
-agx mcp-http start --daemon --idle-timeout 60   # 로컬 127.0.0.1:18088 (:8080 Caddy와 충돌 없음)
+./install.sh && agx login
+agx mcp-http start --daemon --idle-timeout 60   # 로컬 127.0.0.1:18088 (독립 하위 경로, 포트 충돌 없음)
 agx mcp-http funnel on                          # /<192비트-비밀경로>만 HTTPS 443 h2로 마운트
 agx mcp-http token --ttl 30m                    # 30분 자동 만료 토큰 발급 (종료: tailscale funnel off)
 ```
@@ -67,7 +67,7 @@ agx mcp-http token --ttl 30m                    # 30분 자동 만료 토큰 발
 <img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model` 모델 선택기 통합, 터미널 TUI 및 CLI**
 
 ```bash
-agx mcp-agent install                            # `gemini-mcp` 메인 에이전트 컨텍스트 전달 플러그인 설치 (`/agents` 선택 및 `/gemini-mcp carbon|neon|hydrogen` MCP 내부 모델 전환)
+agx mcp-agent install                            # `/gemini-web*` 드롭다운 모델 직선 선택 + 경량 `flash_lite` Subagent 쿼터 절약 플러그인 설치 (`agx config` 지원)
 agx gateway start --daemon                       # 로컬 127.0.0.1:18080 다중 프로토콜 게이트웨이 (OpenAI /v1 · Anthropic /v1/messages · Vertex + 로컬 Tool Call 합성)
 agx connect --show-secrets                       # Cursor / Cherry Studio / Cline 모델 선택기 연결 정보 (opencode/codex --write 지원)
 agx launch claude                                # 기존 로그인 오염 없이 Claude Code / `agx launch agy` `/model` 격리 실행

@@ -5053,6 +5053,12 @@ def stream_gemini_turn(
                 import chrome_cookie as _cc
 
                 refreshed_ok, new_ck, new_st = _cc.try_auto_refresh_from_chrome(local_state)
+                if not refreshed_ok:
+                    # Windows：本地 Cookie 数据库受 App-Bound Encryption 保护无法扫描，
+                    # 退而求其次走 DevTools/CDP 专用 Profile 续期（见 cdp_cookie.py）。
+                    import cdp_cookie as _cdp
+
+                    refreshed_ok, new_ck, new_st = _cdp.try_auto_refresh_from_cdp(local_state)
                 if refreshed_ok and new_ck:
                     state.update(new_st)
                     if on_event is not None:
@@ -5693,6 +5699,17 @@ def cmd_login(args: argparse.Namespace) -> int:
     ucfg = _load_user_cfg()
     auth_cfg = ucfg.get("auth") if isinstance(ucfg.get("auth"), dict) else {}
 
+    if getattr(args, "cdp", False) or getattr(args, "cdp_login", False):
+        # Windows App-Bound Encryption 场景：本地 Cookie 数据库不可读，改走 DevTools/CDP
+        import cdp_cookie as _cdp
+
+        ok, _ck, _st = _cdp.bootstrap_cdp_login(
+            palette=pal,
+            quiet=False,
+            show_browser=bool(getattr(args, "cdp_login", False)),
+        )
+        return 0 if ok else 1
+
     if getattr(args, "list_profiles", False):
         raw_b = getattr(args, "browser", None) or str(auth_cfg.get("browser") or "auto")
         if raw_b == "auto":
@@ -5779,6 +5796,17 @@ def cmd_login(args: argparse.Namespace) -> int:
                 print(pal.error(f"扫描本地浏览器 Cookie 失败: {exc}"), file=sys.stderr)
                 return 1
             print(pal.warn(f"自动扫描本地 Chrome 未命中 ({exc})，已回退至剪贴板捕获模式...\n"), flush=True)
+
+    if sys.platform == "win32" and not has_explicit_manual:
+        # Windows：浏览器扫描不可用（App-Bound Encryption）；若存在 CDP 专用 Profile 则自动无头续期
+        import cdp_cookie as _cdp
+
+        if _cdp.cdp_profile_exists():
+            print(pal.meta("检测到 CDP 专用 Profile，正在通过 DevTools/CDP 无头续期 Google 会话 (仅读写 .google.com 白名单键)..."), flush=True)
+            ok, _ck, _st = _cdp.bootstrap_cdp_login(palette=pal, quiet=False)
+            if ok:
+                return 0
+            print(pal.warn("CDP 专用 Profile 会话无效，回退至剪贴板 Copy as cURL 导入模式...\n"), flush=True)
 
     has_explicit_source = bool(args.file or args.from_stdin or args.cookie_text)
     interactive_clipboard = not has_explicit_source and sys.stdin.isatty() and sys.platform == "darwin"
@@ -6282,11 +6310,16 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 import chrome_cookie as _cc
 
                 ref_ok, new_ck, new_st = _cc.try_auto_refresh_from_chrome(state)
+                if not ref_ok:
+                    # Windows：本地 Cookie 数据库不可读，改走 DevTools/CDP 续期（见 cdp_cookie.py）。
+                    import cdp_cookie as _cdp
+
+                    ref_ok, new_ck, new_st = _cdp.try_auto_refresh_from_cdp(state)
                 if ref_ok and new_ck:
                     chrome_turn_retried = True
                     cookie_str = new_ck
                     state.update(new_st)
-                    print(pal.ok("[自动续期] 已从本机 Chrome 刷新最新会话 Cookie，正在自动重试..."), flush=True)
+                    print(pal.ok("[自动续期] 已刷新最新会话 Cookie（Chrome 扫描 / CDP 专用 Profile），正在自动重试..."), flush=True)
                     continue
             except Exception:  # noqa: BLE001
                 pass
@@ -6354,6 +6387,18 @@ def cmd_list(args: argparse.Namespace) -> int:
                 print("")
         except Exception:  # noqa: BLE001
             pass
+        if not cookie_str or not state.get("logged_in"):
+            # Windows：本地浏览器 Cookie 不可读，改走 CDP 专用 Profile 续期
+            try:
+                import cdp_cookie as _cdp
+
+                if sys.platform == "win32" and _cdp.cdp_profile_exists():
+                    ok_b, boot_ck, boot_st = _cdp.bootstrap_cdp_login(palette=pal, quiet=False)
+                    if ok_b:
+                        cookie_str, state = boot_ck, boot_st
+                        print("")
+            except Exception:  # noqa: BLE001
+                pass
 
     if not state.get("synced_at") and (cookie_str or args.allow_unauth):
         state = perform_sync(allow_unauth=args.allow_unauth, palette=pal)
@@ -7318,6 +7363,18 @@ def _cmd_classic_repl(args: argparse.Namespace) -> int:
                 print("")
         except Exception:  # noqa: BLE001
             pass
+        if not cookie_str or not state.get("logged_in"):
+            # Windows：本地浏览器 Cookie 不可读，改走 CDP 专用 Profile 续期
+            try:
+                import cdp_cookie as _cdp
+
+                if sys.platform == "win32" and _cdp.cdp_profile_exists():
+                    ok_b, boot_ck, boot_st = _cdp.bootstrap_cdp_login(palette=pal, quiet=False)
+                    if ok_b:
+                        cookie_str, state = boot_ck, boot_st
+                        print("")
+            except Exception:  # noqa: BLE001
+                pass
 
     if getattr(args, "auto_sync", False) or not state.get("synced_at"):
         if cookie_str or getattr(args, "allow_unauth", False):
@@ -7510,6 +7567,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_login.add_argument("--profile", default=None, help="指定浏览器 Profile 名称或邮箱（如 'Default' 或 'Profile 1'，默认自动优选已登录 Profile）")
     p_login.add_argument("--list-profiles", action="store_true", help="只读列出本机检测到的浏览器 Profile 列表")
     p_login.add_argument("--no-auto-refresh", action="store_true", help="禁用后续遇到 1061 过期时从本地 Chrome 后台自动续期")
+    p_login.add_argument("--cdp", action="store_true", help="通过 DevTools/CDP 无头续期专用 Profile 的 Google 会话（Windows App-Bound Encryption 无法扫描本地浏览器时的推荐路径，也适用于任何平台的任何 Chromium 内核浏览器）")
+    p_login.add_argument("--cdp-login", action="store_true", help="打开专用 Profile 浏览器窗口完成首次 Google 登录（登录后自动采集，无需剪贴板；Chromium M136+ 要求专用 Profile 才能开启调试端口）")
     p_login.add_argument("--clipboard", action="store_true", help="跳过浏览器数据库扫描，改用剪贴板 Copy as cURL 导入")
     p_login.add_argument("--file", help="从指定文件读取 Cookie / Copy as cURL / cookies.txt")
     p_login.add_argument("--from-stdin", action="store_true", help="从标准输入读取多行内容")

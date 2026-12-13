@@ -21,7 +21,10 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows: POSIX-only module
+    import agx_fcntl_win as fcntl
 import hashlib
 import hmac
 import http.server
@@ -1118,6 +1121,26 @@ def _read_daemon_pid() -> int:
 def _is_mcp_http_pid_alive(pid: int) -> bool:
     if pid <= 1:
         return False
+    if sys.platform == "win32":
+        # On Windows os.kill(pid, 0) fails for detached processes (CTRL_C_EVENT
+        # path → WinError 87) and there is no `ps`; process identity is enforced
+        # by the caller's health probe.
+        try:
+            import ctypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED → process exists
+            try:
+                code = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return False
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(handle)
+        except Exception:
+            return False
     try:
         os.kill(pid, 0)
     except OSError:

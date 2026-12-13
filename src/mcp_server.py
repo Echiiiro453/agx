@@ -16,7 +16,10 @@
 from __future__ import annotations
 
 import datetime
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows: POSIX-only module
+    import agx_fcntl_win as fcntl
 import hashlib
 import json
 import os
@@ -278,6 +281,26 @@ def _is_expected_worker_alive(pid: int, task_id: str) -> bool:
     """校验 PID 存活且命令行确实对应当前 task_id 的 _mcp-worker（防止 OS PID 复用误判/误杀）。"""
     if not isinstance(pid, int) or pid <= 1:
         return False
+    if sys.platform == "win32":
+        # On Windows os.kill(pid, 0) fails for detached workers (CTRL_C_EVENT
+        # path → WinError 87) and there is no `ps`; worker identity is enforced
+        # by the task ledger (agx records the PID right after spawning it).
+        try:
+            import ctypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED → process exists
+            try:
+                code = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return False
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(handle)
+        except Exception:
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

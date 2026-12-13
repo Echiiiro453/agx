@@ -9,7 +9,10 @@ from __future__ import annotations
 import argparse
 import base64
 import codecs
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows: POSIX-only module
+    import agx_fcntl_win as fcntl
 import hashlib
 import json
 import os
@@ -685,6 +688,61 @@ def build_rpc_endpoints(rpc_prefix: str = DEFAULT_RPC_PREFIX) -> dict[str, str]:
         "gql_sub_url": f"{base}{prefix}/graphql/schemas/GEMINI_WEB_GRAPHQL/executeSubscription",
         "batchexecute_url": f"{base}{prefix}/data/batchexecute",
     }
+
+
+def _pipe_selector(fd: int):
+    """Readable watcher for a subprocess stdout pipe (Windows-compatible).
+
+    On POSIX this is a plain selectors.DefaultSelector. On Windows select()
+    only works on sockets (pipe fds raise WSAENOTSOCK), so we poll the pipe
+    with PeekNamedPipe + sleep while keeping the same select(timeout)/close()
+    contract.
+    """
+    if sys.platform != "win32":
+        real_sel = selectors.DefaultSelector()
+        real_sel.register(fd, selectors.EVENT_READ)
+        return real_sel
+
+    import ctypes
+    import ctypes.wintypes
+    import msvcrt
+
+    class _WinPipeSelector:
+        def __init__(self, fd: int) -> None:
+            self.fd = fd
+            self._handle = msvcrt.get_osfhandle(fd)
+            self._peek = ctypes.windll.kernel32.PeekNamedPipe
+            self._peek.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.POINTER(ctypes.c_uint),
+                ctypes.POINTER(ctypes.c_uint),
+                ctypes.POINTER(ctypes.c_uint),
+            )
+            self._peek.restype = ctypes.wintypes.BOOL
+
+        def select(self, timeout: float | None = None):
+            avail = ctypes.c_uint(0)
+            readn = ctypes.c_uint(0)
+            left = ctypes.c_uint(0)
+            deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
+            while True:
+                ok = self._peek(
+                    ctypes.c_void_p(self._handle), None, 0,
+                    ctypes.byref(readn), ctypes.byref(avail), ctypes.byref(left),
+                )
+                if not ok or avail.value > 0:
+                    # Peek failed (broken pipe/EOF) or data is available → readable
+                    return [(self.fd, selectors.EVENT_READ)]
+                if deadline is None or time.monotonic() >= deadline:
+                    return []
+                time.sleep(0.02)
+
+        def close(self) -> None:
+            return None
+
+    return _WinPipeSelector(fd)
 
 
 def write_secret_file(path: Path, content: str) -> None:
@@ -4029,8 +4087,7 @@ def _stream_http_subscription(
         )
         assert proc.stdout is not None
         fd = proc.stdout.fileno()
-        sel = selectors.DefaultSelector()
-        sel.register(fd, selectors.EVENT_READ)
+        sel = _pipe_selector(fd)
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         parser = GraphQLArrayStreamParser()
         raw_chunks: list[str] = []
@@ -4555,8 +4612,7 @@ def chat_webchannel_mode(
 
                 assert proc.stdout is not None
                 fd = proc.stdout.fileno()
-                selector = selectors.DefaultSelector()
-                selector.register(fd, selectors.EVENT_READ)
+                selector = _pipe_selector(fd)
                 deadline = time.monotonic() + wc_idle_to
 
                 while True:
@@ -4733,8 +4789,7 @@ def _stream_http_raw_callback(
         )
         assert proc.stdout is not None
         fd = proc.stdout.fileno()
-        sel = selectors.DefaultSelector()
-        sel.register(fd, selectors.EVENT_READ)
+        sel = _pipe_selector(fd)
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         parser = GraphQLArrayStreamParser()
         raw_chunks: list[str] = []
@@ -5311,8 +5366,7 @@ def stream_gemini_turn(
 
                 assert proc.stdout is not None
                 fd = proc.stdout.fileno()
-                selector = selectors.DefaultSelector()
-                selector.register(fd, selectors.EVENT_READ)
+                selector = _pipe_selector(fd)
                 deadline = time.monotonic() + wc_idle_to
 
                 while True:

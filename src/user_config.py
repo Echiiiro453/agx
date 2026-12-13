@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import argparse
 import copy
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows: POSIX-only module
+    import agx_fcntl_win as fcntl
 import json
 import os
 import sys

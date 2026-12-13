@@ -2,7 +2,7 @@
   <img src="../assets/logo.svg" width="84" height="84" alt="agx logo" />
   <br/>
   <strong>agx</strong> · <strong>Doublez (2×) votre quota Antigravity &amp; Gemini</strong>
-  <p>Reliez votre pool indépendant Gemini Web Agent (<code>4 Carbon · Deep Think</code>) aux Subagents Antigravity, au MCP HTTPS Tailscale, au SDK Vertex AI et au TUI terminal.</p>
+  <p>Reliez votre pool indépendant Gemini Web Agent (<code>4 Carbon · Deep Think</code>) aux sélecteurs <code>/model</code> IDE/CLI (OpenAI / Anthropic / Vertex), aux Subagents Antigravity, au MCP HTTPS Tailscale et au TUI terminal.</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md">简体中文</a> ·
@@ -64,13 +64,15 @@ agx mcp-http funnel on                          # Expose uniquement /<secret-192
 agx mcp-http token --ttl 30m                    # Jeton auto-expirable 30m (couper : tailscale funnel off)
 ```
 
-<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI, CLI & Sécurité Zero-Trust**
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **Sélecteur `/model`, TUI, CLI &amp; Sécurité Zero-Trust**
 
 ```bash
-agx                                              # TUI plein écran (défilement pavé tactile DECSET 1007 + copie souris directe)
+agx gateway start --daemon                       # Passerelle locale 127.0.0.1:18080 (OpenAI /v1 + Anthropic /v1/messages + Vertex + Tool Calling)
+agx connect --show-secrets                       # Configurer le sélecteur de modèles dans Cursor / Cherry Studio / OpenCode / Codex
+agx launch claude                                # Session isolée Claude Code / `agx launch agy` avec `/model` routé vers agx
+agx                                              # TUI plein écran (défilement pavé tactile DECSET 1007 + copie souris + tok/s en direct)
 agx resume [mot-clé]                             # Reprendre 40 à 200 tours d'historique web (/more + renouvellement auto Chrome)
 agx chat "Audite @src/mcp_http.py"               # CLI direct (@file joint un texte; --output-format json)
-agx gateway start --daemon                       # Passerelle locale 127.0.0.1:18080 compatible Vertex AI
 ```
 
 | Protection | Garantie |

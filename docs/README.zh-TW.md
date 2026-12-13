@@ -2,7 +2,7 @@
   <img src="../assets/logo.svg" width="84" height="84" alt="agx logo" />
   <br/>
   <strong>agx</strong> · <strong>讓你的 Antigravity 與 Gemini 高階額度翻倍 (2× Quota)</strong>
-  <p>將帳號獨立的 Gemini 網頁版算力池（<code>4 Carbon · Deep Think</code>）零依賴橋接為 Antigravity 子代理 MCP、Tailscale 公網加固 MCP、Vertex AI 閘道與全螢幕終端機 TUI。</p>
+  <p>將帳號獨立的 Gemini 網頁版算力池（<code>4 Carbon · Deep Think</code>）零依賴橋接進各大 IDE/CLI 的 <code>/model</code> 模型選擇器（OpenAI / Anthropic / Vertex）、Antigravity 子代理 MCP、Tailscale 公網加固 MCP 與全螢幕終端機 TUI。</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md">简体中文</a> ·
@@ -64,13 +64,15 @@ agx mcp-http funnel on                          # 僅將 /<192位隱藏路徑> �
 agx mcp-http token --ttl 30m                    # 簽發 30 分鐘自動失效權杖 (關閉: tailscale funnel off)
 ```
 
-<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **終端機 TUI、CLI 與安全防線**
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **直接進入 `/model` 模型選擇器、終端機 TUI 與安全防線**
 
 ```bash
-agx                                              # 全螢幕 TUI (觸控板 DECSET 1007 捲動歷史 + 滑鼠左鍵直接拖選複製程式碼)
+agx gateway start --daemon                       # 本機 127.0.0.1:18080 三協議閘道 (OpenAI /v1 + Anthropic /v1/messages + Vertex + 雙向工具呼叫)
+agx connect --show-secrets                       # 輸出 Cursor / Cherry Studio / Cline 模型選擇器參數 (支援 opencode/codex --write)
+agx launch claude                                # 零污染隔離啟動 Claude Code / `agx launch agy` 單會話接管 `/model`
+agx                                              # 全螢幕 TUI (觸控板 DECSET 1007 捲動歷史 + 滑鼠左鍵直接拖選複製程式碼 + 即時 tok/s)
 agx resume [關鍵字]                               # 免傳 ID 搜尋接續 40~200 輪網頁對話 (/more 拉取更早歷史，Cookie 過期自動從 Chrome 續期)
 agx chat "審閱 @src/mcp_http.py"                  # 單輪 CLI (@file 內嵌文字; --output-format json)
-agx gateway start --daemon                       # 啟動本機 127.0.0.1:18080 Vertex AI 相容閘道
 ```
 
 | 防護層 | 安全保證 |

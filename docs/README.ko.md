@@ -2,7 +2,7 @@
   <img src="../assets/logo.svg" width="84" height="84" alt="agx logo" />
   <br/>
   <strong>agx</strong> · <strong>Antigravity 및 Gemini 쿼터 2배 확장 (2× Quota)</strong>
-  <p>독립된 Gemini 웹 에이전트 풀(<code>4 Carbon · Deep Think</code>)을 Antigravity Subagent MCP, Tailscale 공인 보안 MCP, Vertex AI 게이트웨이 및 풀스크린 TUI로 연결합니다.</p>
+  <p>독립된 Gemini 웹 에이전트 풀(<code>4 Carbon · Deep Think</code>)을 IDE/CLI <code>/model</code> 선택기(OpenAI / Anthropic / Vertex), Antigravity Subagent MCP, Tailscale 공인 보안 MCP 및 풀스크린 TUI로 연결합니다.</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md">简体中文</a> ·
@@ -64,14 +64,16 @@ agx mcp-http funnel on                          # /<192비트-비밀경로>만 H
 agx mcp-http token --ttl 30m                    # 30분 자동 만료 토큰 발급 (종료: tailscale funnel off)
 ```
 
-<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **터미널 TUI, CLI 및 Vertex AI 게이트웨이**
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model` 모델 선택기 통합, 터미널 TUI 및 CLI**
 
 ```bash
-agx                                              # 풀스크린 TUI (트랙패드 DECSET 1007 히스토리 스크롤 + 마우스 드래그 복사 동시 지원)
+agx gateway start --daemon                       # 로컬 127.0.0.1:18080 다중 프로토콜 게이트웨이 (OpenAI /v1 · Anthropic /v1/messages · Vertex + 로컬 Tool Call 합성)
+agx connect --show-secrets                       # Cursor / Cherry Studio / Cline 모델 선택기 연결 정보 (opencode/codex --write 지원)
+agx launch claude                                # 기존 로그인 오염 없이 Claude Code / `agx launch agy` `/model` 격리 실행
+agx                                              # 풀스크린 TUI (트랙패드 DECSET 1007 스크롤 + 마우스 드래그 복사 + 실시간 tok/s 속도 표시)
 agx resume [키워드]                               # ID 없이 40~200턴 웹 채팅 검색·재개 (/more 더보기 및 Chrome 세션 자동 갱신)
 agx -r https://share.gemini.google/ExAmPlEShArE  # 공유 링크 / URL / c_xxx 이어하기 (--classic 네이티브 스크롤백)
 agx chat "@src/mcp_http.py 검토"                  # 단발성 CLI (@file 인라인 첨부; --output-format json)
-agx gateway start --daemon                       # 로컬 127.0.0.1:18080 Vertex AI SDK 호환 게이트웨이
 ```
 
 **공인 제로 트러스트 방어 요약**

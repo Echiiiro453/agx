@@ -30,6 +30,7 @@ MODULES = (
     "interactive_support.py",
     "mcp_http.py",
     "mcp_server.py",
+    "model_bridge.py",
     "tui_app.py",
     "vertex_gateway.py",
 )

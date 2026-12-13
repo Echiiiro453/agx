@@ -2,7 +2,7 @@
   <img src="../assets/logo.svg" width="84" height="84" alt="agx logo" />
   <br/>
   <strong>agx</strong> · <strong>让你的 Antigravity 与 Gemini 高阶额度翻倍 (2× Quota)</strong>
-  <p>将账号独立的 Gemini 网页版算力池（<code>4 Carbon · Deep Think</code>）零依赖桥接为 Antigravity 子代理 MCP、Tailscale 公网加固 MCP、Vertex AI 网关与全屏终端 TUI。</p>
+  <p>将账号独立的 Gemini 网页版算力池（<code>4 Carbon · Deep Think</code>）零依赖桥接进各大 IDE/CLI 的 <code>/model</code> 模型选择器（OpenAI / Anthropic / Vertex）、Antigravity 子代理 MCP、Tailscale 公网加固 MCP 与全屏终端 TUI。</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md"><strong>简体中文</strong></a> ·
@@ -67,14 +67,32 @@ agx mcp-http token --ttl 30m                    # 签发 30 分钟自动失效�
 > 跨机远程 Streamable HTTP 挂载（需先加 `--allow-query-token`）：
 > `{"mcpServers": {"agx-remote": {"url": "https://<设备.tailnet.ts.net>/<隐藏路径>/mcp?token=<agt1短期令牌>"}}}`
 
-<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **终端 TUI、单轮 CLI 与 Vertex AI 网关**
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **像选 DeepSeek 一样直接进 `/model` 与底部模型选择器（三协议全兼容网关）**
+
+内置 OpenAI、Anthropic 与 Gemini/Vertex 三协议网关及**双向本地工具调用转译器（Tool-Call Synthesis）**，在 IDE 或 Agent CLI 中切换到 `gemini-4-carbon-max` 后依然能读写本地代码、执行命令并流式展示思考过程：
 
 ```bash
-agx                                              # 全屏 TUI (触控板/滚轮顺滑滚历史 + 鼠标左键直接拖选复制代码 + pygments 高亮)
+agx gateway start --daemon                       # 启动 127.0.0.1:18080 三协议网关 (默认端口占用时自动避让)
+agx connect --show-secrets                       # 输出 Cursor / Cherry Studio / Cline / Roo Code 底部模型选择器接入参数
+agx connect opencode --write                     # 一键写入 OpenCode `/models` 下拉菜单 (回滚: --remove)
+agx connect codex --write                        # 一键写入 Codex CLI `[model_providers.agx]` (回滚: --remove)
+agx launch claude                                # 零污染隔离启动 Claude Code，会话内 `/model` 直切 4 Carbon / Neon
+agx launch agy                                   # 零污染单会话接管 Antigravity CLI 的 `/model` (不改全局配置文件)
+```
+
+| 兼容协议面 | Base URL | 已支持端点与 Agent 能力 |
+|---|---|---|
+| **OpenAI 兼容** | `http://127.0.0.1:18080/v1` | `GET /v1/models`、`POST /v1/chat/completions`（含 `reasoning_content` 思考流 + `tool_calls`）、`POST /v1/responses`（Codex） |
+| **Anthropic 兼容** | `http://127.0.0.1:18080` | `POST /v1/messages`（含 `thinking` + `signature_delta` + `tool_use` / `tool_result`）、`POST /v1/messages/count_tokens` |
+| **Gemini / Vertex AI** | `http://127.0.0.1:18080` | `:generateContent`、`:streamGenerateContent?alt=sse`（含 `thought` + `functionCall`）、`google-genai` SDK |
+
+<img src="../assets/gemini.svg" width="16" height="16" align="absmiddle" /> **终端全屏 TUI 与单轮 CLI**
+
+```bash
+agx                                              # 全屏 TUI (触控板/滚轮顺滑滚历史 + 鼠标左键直接拖选复制代码 + 实时 tok/s 测速)
 agx resume [关键词]                               # 免传 ID 搜索接续 40~200 轮网页历史聊天 (Cookie 轮换过期自动从 Chrome 续期)
 agx -r https://share.gemini.google/ExAmPlEShArE  # 直接接续分享短链 / 网页 URL / c_xxx (加 --classic 切终端原生主屏幕回滚)
 agx chat "审阅 @src/mcp_http.py"                  # 单轮对话 (@file 内联本地文本; --output-format json)
-agx gateway start --daemon                       # 启动本地 127.0.0.1:18080 Vertex AI SDK 兼容网关
 ```
 
 | TUI 快捷操作 | 功能 |

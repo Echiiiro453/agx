@@ -2,7 +2,7 @@
   <img src="../assets/logo.svg" width="84" height="84" alt="agx logo" />
   <br/>
   <strong>agx</strong> · <strong>Verdoppeln (2×) Sie Ihr Antigravity- &amp; Gemini-Kontingent</strong>
-  <p>Verbinden Sie Ihren unabhängigen Gemini-Web-Agent-Pool (<code>4 Carbon · Deep Think</code>) mit Antigravity-Subagents, Tailscale-HTTPS-MCP, Vertex-AI-SDK &amp; Terminal-TUI.</p>
+  <p>Verbinden Sie Ihren unabhängigen Gemini-Web-Agent-Pool (<code>4 Carbon · Deep Think</code>) mit IDE/CLI-<code>/model</code>-Auswahlmenüs (OpenAI / Anthropic / Vertex), Antigravity-Subagents, Tailscale-HTTPS-MCP &amp; Terminal-TUI.</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md">简体中文</a> ·
@@ -64,13 +64,15 @@ agx mcp-http funnel on                          # Gibt nur /<192-Bit-Geheimpfad>
 agx mcp-http token --ttl 30m                    # 30-Minuten-Token erstellen (stoppen: tailscale funnel off)
 ```
 
-<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI, CLI & Zero-Trust-Schutz**
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model`-Modellauswahl, TUI, CLI &amp; Zero-Trust-Schutz**
 
 ```bash
-agx                                              # Vollbild-TUI (Trackpad-Verlaufsscrollen via DECSET 1007 + direktes Maus-Kopieren)
+agx gateway start --daemon                       # Lokales 127.0.0.1:18080 Multi-Protokoll-Gateway (OpenAI /v1 + Anthropic /v1/messages + Vertex + Tool Calling)
+agx connect --show-secrets                       # Modellauswahl für Cursor / Cherry Studio / OpenCode / Codex einrichten
+agx launch claude                                # Isolierte Claude-Code- / `agx launch agy`-Sitzung mit `/model` über agx
+agx                                              # Vollbild-TUI (Trackpad-Scrollen via DECSET 1007 + Maus-Kopieren + Live-tok/s)
 agx resume [Suchwort]                            # 40–200 Web-Verlaufsrunden fortsetzen (/more + automatische Chrome-Session-Erneuerung)
 agx chat "Prüfe @src/mcp_http.py"                # Direkt-CLI (@file bettet Text ein; --output-format json)
-agx gateway start --daemon                       # Lokales 127.0.0.1:18080 Vertex-AI-Gateway
 ```
 
 | Schutzschicht | Garantie |

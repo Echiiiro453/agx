@@ -2,7 +2,7 @@
   <img src="../assets/logo.svg" width="84" height="84" alt="agx logo" />
   <br/>
   <strong>agx</strong> · <strong>Antigravity と Gemini の利用枠を 2 倍に拡張 (2× Quota)</strong>
-  <p>独立した Gemini Web Agent プール（<code>4 Carbon · Deep Think</code>）を Antigravity Subagent MCP・Tailscale 公開強化型 MCP・Vertex AI ゲートウェイ・フルスクリーン TUI へ直結。</p>
+  <p>独立した Gemini Web Agent プール（<code>4 Carbon · Deep Think</code>）を各種 IDE/CLI の <code>/model</code> セレクタ（OpenAI / Anthropic / Vertex）・Antigravity Subagent MCP・Tailscale 公開強化型 MCP・フルスクリーン TUI へ直結。</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md">简体中文</a> ·
@@ -64,14 +64,16 @@ agx mcp-http funnel on                          # /<192bit秘密パス> のみ�
 agx mcp-http token --ttl 30m                    # 30 分自動失効トークン発行 (停止: tailscale funnel off)
 ```
 
-<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **TUI・CLI・Vertex AI ゲートウェイ**
+<img src="../assets/vertex.svg" width="16" height="16" align="absmiddle" /> **`/model` モデルセレクタ統合・TUI・CLI**
 
 ```bash
-agx                                              # フルスクリーン TUI (トラックパッド履歴スクロール + マウスドラッグ選択コピー両立)
+agx gateway start --daemon                       # 127.0.0.1:18080 3プロトコル互換ゲートウェイ (OpenAI /v1・Anthropic /v1/messages・Vertex + ツール呼出合成)
+agx connect --show-secrets                       # Cursor / Cherry Studio / Cline 用モデルピッカー設定 (opencode/codex --write 対応)
+agx launch claude                                # 既存設定を汚さず Claude Code / `agx launch agy` の `/model` を agx 経由で起動
+agx                                              # フルスクリーン TUI (トラックパッド履歴スクロール + マウス選択コピー + リアルタイム tok/s)
 agx resume [キーワード]                           # ID 不要で 40〜200 ターンの Web 履歴を検索・再開 (/more 対応・Chrome 自動セッション更新)
 agx -r https://share.gemini.google/ExAmPlEShArE  # 共有リンク / URL / c_xxx から再開 (--classic でネイティブスクロール)
 agx chat "@src/mcp_http.py を監査"                # 単発 CLI (@file 添付; --output-format json 対応)
-agx gateway start --daemon                       # 127.0.0.1:18080 Vertex AI SDK 互換ゲートウェイ
 ```
 
 **公開ゼロトラスト防御**

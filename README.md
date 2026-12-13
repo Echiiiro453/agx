@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" width="84" height="84" alt="agx logo" />
   <br/>
   <strong>agx</strong> · <strong>2× Your Antigravity &amp; Gemini Quota</strong>
-  <p>Bridge your independent Gemini Web Agent pool (<code>4 Carbon · Deep Think</code>) into Antigravity Subagents, Tailscale HTTPS MCP, Vertex AI SDK &amp; Terminal TUI.</p>
+  <p>Bridge your independent Gemini Web Agent pool (<code>4 Carbon · Deep Think</code>) into IDE/CLI <code>/model</code> selectors (OpenAI / Anthropic / Vertex), Antigravity Subagents, Tailscale HTTPS MCP &amp; Terminal TUI.</p>
   <p>
     <a href="README.md"><strong>English</strong></a> ·
     <a href="docs/README.zh-CN.md">简体中文</a> ·
@@ -67,14 +67,32 @@ agx mcp-http token --ttl 30m                    # Issues 30m self-expiring Beare
 > Remote Antigravity / Streamable HTTP config (enable `--allow-query-token` first):
 > `{"mcpServers": {"agx-remote": {"url": "https://<device.tailnet.ts.net>/<secret>/mcp?token=<agt1_ttl_token>"}}}`
 
-<img src="assets/vertex.svg" width="16" height="16" align="absmiddle" /> **Terminal TUI, CLI & Vertex AI SDK Gateway**
+<img src="assets/vertex.svg" width="16" height="16" align="absmiddle" /> **Select Directly in `/model` &amp; Bottom Model Pickers (OpenAI / Anthropic / Gemini Gateway)**
+
+Want to pick `gemini-4-carbon-max` or `gemini-4-neon-xhigh` straight from your IDE or CLI model selector (like DeepSeek / OpenAI) with full `reasoning_content` streaming and bidirectional local Tool Calling?
 
 ```bash
-agx                                              # Full-screen TUI (trackpad history scroll + direct mouse drag-to-copy + pygments)
+agx gateway start --daemon                       # Tri-protocol gateway on 127.0.0.1:18080 (auto-avoids busy ports)
+agx connect --show-secrets                       # Print Base URL + API Key for Cursor / Cherry Studio / Cline / Roo Code
+agx connect opencode --write                     # Add agx models directly into OpenCode `/models` (undo: --remove)
+agx connect codex --write                        # Add `[model_providers.agx]` profile to Codex CLI (undo: --remove)
+agx launch claude                                # Isolated Claude Code session where `/model` routes to 4 Carbon / Neon
+agx launch agy                                   # Isolated Antigravity CLI session routed to agx (zero settings.json mutation)
+```
+
+| Protocol Surface | Base URL | Supported Endpoints &amp; Agent Capabilities |
+|---|---|---|
+| **OpenAI Compatible** | `http://127.0.0.1:18080/v1` | `GET /v1/models`, `POST /v1/chat/completions` (`reasoning_content` + `tool_calls`), `POST /v1/responses` (Codex) |
+| **Anthropic Compatible** | `http://127.0.0.1:18080` | `POST /v1/messages` (`thinking` + `signature_delta` + `tool_use` / `tool_result`), `POST /v1/messages/count_tokens` |
+| **Gemini / Vertex AI** | `http://127.0.0.1:18080` | `:generateContent`, `:streamGenerateContent?alt=sse` (`thought` + `functionCall`), `google-genai` SDK |
+
+<img src="assets/gemini.svg" width="16" height="16" align="absmiddle" /> **Terminal TUI &amp; One-Shot CLI**
+
+```bash
+agx                                              # Full-screen TUI (trackpad history scroll + direct mouse drag-to-copy + live tok/s)
 agx resume [keyword]                             # Search & resume 40-200 turns of web history (auto-heals expired Chrome session)
 agx -r https://share.gemini.google/ExAmPlEShArE  # Continue from share short link / URL / c_xxx (add --classic for native scrollback)
 agx chat "Audit @src/mcp_http.py"                # One-shot CLI (@file inlines local text; --output-format json)
-agx gateway start --daemon                       # Local 127.0.0.1:18080 Vertex AI gateway for google-genai SDK
 ```
 
 | TUI Key / Command | Function |

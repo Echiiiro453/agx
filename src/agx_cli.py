@@ -6021,6 +6021,9 @@ KNOWN_SUBCOMMANDS = frozenset({
     "gateway",
     "gw",
     "serve",
+    "connect",
+    "launch",
+    "wrap",
 })
 
 
@@ -7044,6 +7047,7 @@ def build_parser() -> argparse.ArgumentParser:
     """构建 CLI 参数解析器。"""
     parser = argparse.ArgumentParser(
         prog="agx",
+        allow_abbrev=False,
         description="agx 终端客户端（支持 Claude Code 风格连续交互、Thinking 流式、彩色排版与模型切换）",
     )
     parser.add_argument(
@@ -7231,6 +7235,13 @@ def build_parser() -> argparse.ArgumentParser:
     except ImportError:
         pass
 
+    try:
+        import model_bridge
+
+        model_bridge.register_bridge_subparsers(sub, _add_color_option)
+    except ImportError:
+        pass
+
     return parser
 
 
@@ -7257,6 +7268,20 @@ def _route_cli_argv(argv: list[str]) -> list[str] | None:
     return argv
 
 
+def _active_subcommand_token(routed: list[str]) -> str:
+    idx = 0
+    while idx < len(routed):
+        tok = routed[idx]
+        if tok == "--color":
+            idx += 2
+            continue
+        if tok.startswith("--color="):
+            idx += 1
+            continue
+        return tok
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     routed = _route_cli_argv(raw_argv)
@@ -7264,7 +7289,16 @@ def main(argv: list[str] | None = None) -> int:
     if routed is None:
         parser.print_help()
         return 0
-    args = parser.parse_args(routed)
+    if _active_subcommand_token(routed) in ("launch", "wrap"):
+        if "--" in routed:
+            sep_idx = routed.index("--")
+            head_argv, dash_tail = routed[:sep_idx], routed[sep_idx + 1 :]
+        else:
+            head_argv, dash_tail = routed, []
+        args, unknown_extra = parser.parse_known_args(head_argv)
+        args.extra_client_args = [*unknown_extra, *dash_tail]
+    else:
+        args = parser.parse_args(routed)
     if not getattr(args, "func", None):
         parser.print_help()
         return 0

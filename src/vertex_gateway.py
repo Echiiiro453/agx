@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import agx_cli as ga
+import model_bridge as mb
 
 DEFAULT_GW_HOST = "127.0.0.1"
 DEFAULT_GW_PORT = 18080
@@ -170,6 +171,7 @@ def build_gateway_urls(cfg: dict[str, Any], actual_port: int | None = None) -> d
     vertex_project_base = f"{base_url}/v1/projects/{project}/locations/{location}"
     vertex_beta_project_base = f"{base_url}/v1beta1/projects/{project}/locations/{location}"
     vertex_express_base = f"{base_url}/{api_ver}/publishers/google"
+    openai_base = f"{base_url}/v1"
     return {
         "bind_host": bind_host,
         "display_host": display_host,
@@ -178,6 +180,8 @@ def build_gateway_urls(cfg: dict[str, Any], actual_port: int | None = None) -> d
         "location": location,
         "api_version": api_ver,
         "base_url": base_url,
+        "openai_base_url": openai_base,
+        "anthropic_base_url": base_url,
         "vertex_project_base": vertex_project_base,
         "vertex_beta_project_base": vertex_beta_project_base,
         "vertex_express_base": vertex_express_base,
@@ -205,9 +209,10 @@ def save_gateway_env(cfg: dict[str, Any]) -> None:
     urls = build_gateway_urls(cfg)
     primary_key = get_primary_api_key(cfg)
     lines = [
-        "# 由 agx gateway 自动生成；source 后可直接零参数使用 google-genai SDK",
+        "# 由 agx gateway 自动生成；source 后可直接零参数使用 google-genai / OpenAI / Anthropic SDK",
         'export GOOGLE_GENAI_USE_VERTEXAI="true"',
         f"export GOOGLE_API_KEY={ga.shlex.quote(primary_key)}",
+        f"export GEMINI_API_KEY={ga.shlex.quote(primary_key)}",
         f"export GOOGLE_VERTEX_BASE_URL={ga.shlex.quote(urls['base_url'])}",
         f"export GOOGLE_GEMINI_BASE_URL={ga.shlex.quote(urls['base_url'])}",
         f"export GEMINI_VERTEX_API_KEY={ga.shlex.quote(primary_key)}",
@@ -215,6 +220,10 @@ def save_gateway_env(cfg: dict[str, Any]) -> None:
         f"export GEMINI_VERTEX_PROJECT={ga.shlex.quote(urls['project'])}",
         f"export GEMINI_VERTEX_LOCATION={ga.shlex.quote(urls['location'])}",
         f"export GEMINI_VERTEX_ENDPOINT_BASE={ga.shlex.quote(urls['vertex_project_base'])}",
+        f"export OPENAI_BASE_URL={ga.shlex.quote(urls['openai_base_url'])}",
+        f"export OPENAI_API_KEY={ga.shlex.quote(primary_key)}",
+        f"export ANTHROPIC_BASE_URL={ga.shlex.quote(urls['anthropic_base_url'])}",
+        f"export ANTHROPIC_AUTH_TOKEN={ga.shlex.quote(primary_key)}",
     ]
     ga.write_secret_file(_gw_env_file(), "\n".join(lines) + "\n")
 
@@ -587,17 +596,23 @@ def _extract_parts_text(parts: Any, *, skip_thoughts: bool = True) -> str:
             )
         fn_call = part.get("functionCall") or part.get("function_call")
         if isinstance(fn_call, dict):
-            chunks.append(f"[FunctionCall] {json.dumps(fn_call, ensure_ascii=False)}")
+            sep = "\n" if chunks and not chunks[-1].endswith("\n") else ""
+            chunks.append(f"{sep}[FunctionCall] {json.dumps(fn_call, ensure_ascii=False)}\n")
             continue
         fn_resp = part.get("functionResponse") or part.get("function_response")
         if isinstance(fn_resp, dict):
-            chunks.append(f"[FunctionResponse] {json.dumps(fn_resp, ensure_ascii=False)}")
+            sep = "\n" if chunks and not chunks[-1].endswith("\n") else ""
+            chunks.append(f"{sep}[FunctionResponse] {json.dumps(fn_resp, ensure_ascii=False)}\n")
             continue
     return "".join(chunks)
 
 
-def vertex_contents_to_prompt(body: dict[str, Any]) -> str:
-    """将 Vertex AI 请求体 (systemInstruction + contents + generationConfig) 转换为发往 BG3 的提示词。"""
+def vertex_contents_to_prompt(
+    body: dict[str, Any],
+    *,
+    tool_directive: str = "",
+) -> str:
+    """将 Vertex AI 请求体 (systemInstruction + contents + generationConfig + tools) 转换为发往 BG3 的提示词。"""
     if not isinstance(body, dict):
         raise VertexApiError(400, "INVALID_ARGUMENT", "Request body must be a JSON object.")
 
@@ -663,6 +678,9 @@ def vertex_contents_to_prompt(body: dict[str, Any]) -> str:
                 )
             else:
                 extra_directives.append("Respond strictly with valid raw JSON (no markdown fences or extra prose).")
+
+    if tool_directive:
+        extra_directives.append(tool_directive)
 
     full_sys = "\n\n".join(part for part in (sys_text, *extra_directives) if part)
 
@@ -760,6 +778,7 @@ class StopSequenceFilter:
         self.max_len = max((len(s) for s in self.stops), default=0)
         self.buf = ""
         self.stopped = False
+        self.matched_sequence: str | None = None
 
     def push(self, delta: str) -> str:
         if self.stopped or not delta:
@@ -768,14 +787,17 @@ class StopSequenceFilter:
             return delta
         self.buf += delta
         earliest: int | None = None
+        matched_seq: str | None = None
         for seq in self.stops:
             idx = self.buf.find(seq)
             if idx != -1 and (earliest is None or idx < earliest):
                 earliest = idx
+                matched_seq = seq
         if earliest is not None:
             out = self.buf[:earliest]
             self.buf = ""
             self.stopped = True
+            self.matched_sequence = matched_seq
             return out
         keep = max(0, self.max_len - 1)
         if len(self.buf) <= keep:
@@ -973,13 +995,25 @@ def map_upstream_error_to_vertex(result: dict[str, Any]) -> VertexApiError:
 
 
 def parse_vertex_route(raw_path: str) -> dict[str, Any] | None:
-    """解析 Vertex AI / Express Mode / Gemini API URL 路径为标准化路由信息。"""
+    """解析 OpenAI / Anthropic / Vertex AI / Express Mode / Gemini API URL 路径为标准化路由信息。"""
     path = urllib.parse.urlsplit(raw_path).path
     if len(path) > 1 and path.endswith("/"):
         path = path.rstrip("/")
 
     if path in ("", "/", "/health", "/healthz"):
-        return {"kind": "health", "path": path}
+        return {"kind": "health", "path": path, "protocol": "vertex"}
+
+    if path in ("/v1/chat/completions", "/chat/completions"):
+        return {"kind": "openai_chat_completions", "path": path, "protocol": "openai"}
+
+    if path in ("/v1/responses", "/responses"):
+        return {"kind": "openai_responses", "path": path, "protocol": "openai"}
+
+    if path in ("/v1/messages", "/messages"):
+        return {"kind": "anthropic_messages", "path": path, "protocol": "anthropic"}
+
+    if path in ("/v1/messages/count_tokens", "/messages/count_tokens"):
+        return {"kind": "anthropic_count_tokens", "path": path, "protocol": "anthropic"}
 
     m = _ROUTE_RE.match(path)
     if not m:
@@ -1034,6 +1068,7 @@ class _LiveRuntimeStore:
         self._cookie: str = ""
         self._state_sig: tuple[int, int, int] = (-1, -1, -1)
         self._state: dict[str, Any] = {}
+        self._last_chrome_probe_ts: float = 0.0
 
     @staticmethod
     def _safe_sig(path: Path) -> tuple[int, int, int]:
@@ -1070,6 +1105,24 @@ class _LiveRuntimeStore:
             if ssig != self._state_sig:
                 self._state = ga.load_state()
                 self._state_sig = ssig
+
+            if (not cookie_str or not self._state.get("logged_in")) and not env_cookie:
+                now_m = time.monotonic()
+                if now_m - self._last_chrome_probe_ts >= 30.0:
+                    self._last_chrome_probe_ts = now_m
+                    try:
+                        import chrome_cookie as _cc
+
+                        ok_ref, new_ck, new_st = _cc.refresh_or_bootstrap_session(self._state)
+                        if ok_ref and new_ck:
+                            self._cookie = new_ck
+                            self._state = new_st
+                            self._cookie_sig = self._safe_sig(ga.COOKIE_FILE)
+                            self._state_sig = self._safe_sig(ga.STATE_FILE)
+                            cookie_str = new_ck
+                    except Exception:  # noqa: BLE001
+                        pass
+
             return cookie_str, copy.deepcopy(self._state)
 
 
@@ -1150,7 +1203,8 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "Content-Type, Authorization, x-goog-api-key, x-goog-api-client, "
+            "Content-Type, Authorization, x-api-key, api-key, anthropic-version, anthropic-beta, "
+            "OpenAI-Beta, OpenAI-Organization, x-goog-api-key, x-goog-api-client, "
             "x-goog-user-project, x-agx-effort, x-agx-transport, "
             "x-agx-conversation-id",
         )
@@ -1184,21 +1238,25 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
     def _send_error_obj(self, err: VertexApiError) -> None:
         self._send_json(err.http_code, err.to_payload())
 
-    def _extract_client_api_key(self, query_params: dict[str, list[str]]) -> str:
-        hdr_key = (self.headers.get("x-goog-api-key") or "").strip()
-        if hdr_key:
-            return hdr_key
-        q_keys = query_params.get("key")
-        if q_keys and q_keys[0].strip():
-            return q_keys[0].strip()
+    def _extract_client_api_keys(self, query_params: dict[str, list[str]]) -> list[str]:
+        cands: list[str] = []
         auth_hdr = (self.headers.get("Authorization") or "").strip()
         if auth_hdr.lower().startswith("bearer "):
-            return auth_hdr[7:].strip()
-        return ""
+            b_val = auth_hdr[7:].strip()
+            if b_val:
+                cands.append(b_val)
+        for hdr_name in ("x-goog-api-key", "x-api-key", "api-key"):
+            hdr_key = (self.headers.get(hdr_name) or "").strip()
+            if hdr_key and hdr_key not in cands:
+                cands.append(hdr_key)
+        q_keys = query_params.get("key")
+        if q_keys and q_keys[0].strip() and q_keys[0].strip() not in cands:
+            cands.append(q_keys[0].strip())
+        return cands
 
     def _check_auth(self, query_params: dict[str, list[str]], cfg: dict[str, Any]) -> None:
-        cand = self._extract_client_api_key(query_params)
-        if not verify_api_key(cand, cfg):
+        cands = self._extract_client_api_keys(query_params)
+        if not any(verify_api_key(c, cfg) for c in cands):
             raise VertexApiError(
                 401,
                 "UNAUTHENTICATED",
@@ -1299,7 +1357,10 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     {
                         "status": "ok",
                         "service": "agx-vertex-gateway",
+                        "protocols": ["vertex", "gemini", "openai-chat", "openai-responses", "anthropic-messages"],
                         "baseUrl": urls["base_url"],
+                        "openaiBaseUrl": urls["openai_base_url"],
+                        "anthropicBaseUrl": urls["anthropic_base_url"],
                         "vertexProjectBaseUrl": urls["vertex_project_base"],
                         "vertexExpressBaseUrl": urls["vertex_express_base"],
                         "project": urls["project"],
@@ -1314,6 +1375,45 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             self._check_auth(query_params, cfg)
             cookie_str, state = self.server.runtime_store.get_auth_and_state()
 
+            if kind == "openai_chat_completions":
+                if method != "POST":
+                    raise mb.ProtocolApiError("openai", 405, "invalid_request_error", "Use POST for /v1/chat/completions.")
+                action_label = "chat.completions"
+                body = self._read_json_body()
+                model_label = str(body.get("model") or "")
+                status_code = self._handle_openai_chat_completions(body, cfg, state, cookie_str)
+                return
+
+            if kind == "openai_responses":
+                if method != "POST":
+                    raise mb.ProtocolApiError("openai", 405, "invalid_request_error", "Use POST for /v1/responses.")
+                action_label = "responses"
+                body = self._read_json_body()
+                model_label = str(body.get("model") or "")
+                status_code = self._handle_openai_responses(body, cfg, state, cookie_str)
+                return
+
+            if kind == "anthropic_messages":
+                if method != "POST":
+                    raise mb.ProtocolApiError("anthropic", 405, "invalid_request_error", "Use POST for /v1/messages.")
+                action_label = "messages"
+                body = self._read_json_body()
+                model_label = str(body.get("model") or "")
+                status_code = self._handle_anthropic_messages(body, cfg, state, cookie_str)
+                return
+
+            if kind == "anthropic_count_tokens":
+                if method != "POST":
+                    raise mb.ProtocolApiError("anthropic", 405, "invalid_request_error", "Use POST for /v1/messages/count_tokens.")
+                action_label = "messages.count_tokens"
+                body = self._read_json_body()
+                model_label = str(body.get("model") or "")
+                default_model = self.server.default_model or str(cfg.get("default_model") or "")
+                self._resolve_model_with_suffix(model_label, state, default_model)
+                plan = mb.compile_anthropic_messages_to_prompt(body)
+                self._send_json(200, {"input_tokens": estimate_tokens(plan["prompt"])})
+                return
+
             if kind == "list_models":
                 if method != "GET":
                     raise VertexApiError(405, "INVALID_ARGUMENT", "Use GET to list models.")
@@ -1325,7 +1425,13 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     use_mldev_names=use_mldev,
                 )
                 action_label = "listModels"
-                self._send_json(200, {"models": models, "publisherModels": models})
+                if use_mldev:
+                    # 统一兼容 OpenAI (`/v1/models` -> {object:"list", data:[...]}), Anthropic (`data`, `has_more`) 与 Gemini (`models`)
+                    payload = mb.build_unified_models_payload(models)
+                    payload["publisherModels"] = models
+                    self._send_json(200, payload)
+                else:
+                    self._send_json(200, {"models": models, "publisherModels": models})
                 return
 
             if kind == "get_model":
@@ -1333,7 +1439,10 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     raise VertexApiError(405, "INVALID_ARGUMENT", "Use GET to fetch model info.")
                 model_label = route["model"]
                 action_label = "getModel"
-                _, _, canonical = resolve_vertex_model(route["model"], state, default_model=self.server.default_model)
+                default_model = self.server.default_model or str(cfg.get("default_model") or "")
+                _, _, canonical, _, base_canonical = self._resolve_model_with_suffix(
+                    route["model"], state, default_model
+                )
                 use_mldev = not route.get("publisher") and not route.get("project")
                 catalog = build_vertex_model_catalog(
                     state,
@@ -1342,13 +1451,24 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     use_mldev_names=use_mldev,
                 )
                 for item in catalog:
-                    if item["baseModelId"] == canonical:
-                        self._send_json(200, item)
+                    if item["baseModelId"] in (canonical, base_canonical):
+                        merged = dict(item)
+                        merged.setdefault("id", canonical)
+                        merged.setdefault("object", "model")
+                        merged.setdefault("type", "model")
+                        merged.setdefault("created", 1767225600)
+                        merged.setdefault("owned_by", "agx")
+                        self._send_json(200, merged)
                         return
                 self._send_json(
                     200,
                     {
-                        "name": f"publishers/google/models/{canonical}",
+                        "id": canonical,
+                        "object": "model",
+                        "type": "model",
+                        "created": 1767225600,
+                        "owned_by": "agx",
+                        "name": f"models/{canonical}" if use_mldev else f"publishers/google/models/{canonical}",
                         "baseModelId": canonical,
                         "displayName": canonical,
                         "versionId": "001",
@@ -1365,7 +1485,8 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                 body = self._read_json_body()
 
                 if action_label == "countTokens":
-                    resolve_vertex_model(route["model"], state, default_model=self.server.default_model)
+                    default_model = self.server.default_model or str(cfg.get("default_model") or "")
+                    self._resolve_model_with_suffix(route["model"], state, default_model)
                     prompt = vertex_contents_to_prompt(body)
                     self._send_json(
                         200,
@@ -1394,18 +1515,35 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     "Supported actions: :generateContent, :streamGenerateContent, :countTokens.",
                 )
 
-        except VertexApiError as exc:
+        except mb.ProtocolApiError as exc:
             status_code = exc.http_code
             try:
-                self._send_error_obj(exc)
+                self._send_json(exc.http_code, exc.to_payload())
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        except VertexApiError as exc:
+            status_code = exc.http_code
+            proto = (route or {}).get("protocol") or "vertex"
+            try:
+                if proto in ("openai", "anthropic"):
+                    err_type = mb.map_http_code_to_error_type(proto, exc.http_code)
+                    p_err = mb.ProtocolApiError(proto, exc.http_code, err_type, exc.message, code=exc.rpc_status.lower())
+                    self._send_json(exc.http_code, p_err.to_payload())
+                else:
+                    self._send_error_obj(exc)
             except (BrokenPipeError, ConnectionResetError):
                 pass
         except (BrokenPipeError, ConnectionResetError):
             status_code = 499
         except Exception as exc:  # noqa: BLE001
             status_code = 500
+            proto = (route or {}).get("protocol") or "vertex"
             try:
-                self._send_error_obj(VertexApiError(500, "INTERNAL", f"Gateway internal error: {exc}"))
+                if proto in ("openai", "anthropic"):
+                    p_err = mb.ProtocolApiError(proto, 500, "api_error", f"Gateway internal error: {exc}")
+                    self._send_json(500, p_err.to_payload())
+                else:
+                    self._send_error_obj(VertexApiError(500, "INTERNAL", f"Gateway internal error: {exc}"))
             except (BrokenPipeError, ConnectionResetError):
                 pass
         finally:
@@ -1423,33 +1561,29 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     "elapsed": round(elapsed, 2),
                 })
 
-    def _prepare_upstream_turn(
+    def _resolve_model_with_suffix(
         self,
-        route: dict[str, Any],
-        body: dict[str, Any],
-        cfg: dict[str, Any],
+        raw_model: str,
         state: dict[str, Any],
-        cookie_str: str,
-    ) -> dict[str, Any]:
-        if not state.get("logged_in") and not cookie_str and not self.server.allow_unauth_upstream:
-            raise VertexApiError(
-                401,
-                "UNAUTHENTICATED",
-                "Gemini Agent backend is not logged in. Run `agx login` first.",
-            )
-        default_model = self.server.default_model or str(cfg.get("default_model") or "")
-        bg3_model, mode_id, canonical_model = resolve_vertex_model(route["model"], state, default_model=default_model)
-        prompt = vertex_contents_to_prompt(body)
-        default_effort = self.server.default_effort or str(cfg.get("default_effort") or "")
-        header_effort = (self.headers.get("x-agx-effort") or "").strip()
-        effort, include_thoughts = extract_vertex_thinking_options(
-            body,
-            default_effort=default_effort,
-            header_effort=header_effort,
+        default_model: str = "",
+    ) -> tuple[str, str, str, str, str]:
+        return mb.split_model_and_effort_suffix(
+            raw_model,
+            lambda cand: resolve_vertex_model(cand, state, default_model=default_model),
         )
+
+    def _resolve_transport_and_feature(
+        self,
+        cfg: dict[str, Any],
+        effort: str,
+        *,
+        protocol: str = "vertex",
+    ) -> tuple[str | None, str | None, str]:
         try:
             ga.resolve_effort_spec(effort)
         except ValueError as exc:
+            if protocol in ("openai", "anthropic"):
+                raise mb.ProtocolApiError(protocol, 400, "invalid_request_error", f"Invalid effort/thinking level '{effort}': {exc}") from exc
             raise VertexApiError(400, "INVALID_ARGUMENT", f"Invalid effort/thinking level '{effort}': {exc}") from exc
 
         transport = (
@@ -1472,6 +1606,40 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                 f"Invalid feature_mode '{feature_mode}'. Supported values: {', '.join(ga.FEATURE_MODE_MAP)}.",
             )
         conv_id = (self.headers.get("x-agx-conversation-id") or "").strip()
+        return transport, feature_mode, conv_id
+
+    def _prepare_upstream_turn(
+        self,
+        route: dict[str, Any],
+        body: dict[str, Any],
+        cfg: dict[str, Any],
+        state: dict[str, Any],
+        cookie_str: str,
+    ) -> dict[str, Any]:
+        if not state.get("logged_in") and not cookie_str and not self.server.allow_unauth_upstream:
+            raise VertexApiError(
+                401,
+                "UNAUTHENTICATED",
+                "Gemini Agent backend is not logged in. Run `agx login` first.",
+            )
+        default_model = self.server.default_model or str(cfg.get("default_model") or "")
+        bg3_model, mode_id, canonical_model, inferred_effort, _ = self._resolve_model_with_suffix(
+            route["model"], state, default_model
+        )
+        v_tools, v_tool_mode, v_forced_tool = mb.normalize_vertex_tools(body)
+        tool_nonce = mb.new_tool_call_nonce() if v_tools else ""
+        tool_directive = mb.build_tool_protocol_directive(
+            v_tools, nonce=tool_nonce, mode=v_tool_mode, forced_name=v_forced_tool
+        )
+        prompt = vertex_contents_to_prompt(body, tool_directive=tool_directive)
+        default_effort = inferred_effort or self.server.default_effort or str(cfg.get("default_effort") or "")
+        header_effort = (self.headers.get("x-agx-effort") or "").strip()
+        effort, include_thoughts = extract_vertex_thinking_options(
+            body,
+            default_effort=default_effort,
+            header_effort=header_effort,
+        )
+        transport, feature_mode, conv_id = self._resolve_transport_and_feature(cfg, effort, protocol="vertex")
         stop_sequences = extract_stop_sequences(body)
         return {
             "bg3_model": bg3_model,
@@ -1484,6 +1652,8 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             "feature_mode": feature_mode,
             "conversation_id": conv_id,
             "stop_sequences": stop_sequences,
+            "tool_nonce": tool_nonce,
+            "allowed_tool_names": {t["name"] for t in v_tools},
         }
 
     @staticmethod
@@ -1533,10 +1703,19 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             answer_text = sf.push(answer_text) + sf.flush()
         thought_text = "\n".join(str(t) for t in (summary.get("thoughts") or []) if t)
 
+        tc_parser = mb.StreamingToolCallParser(prep["tool_nonce"], prep["allowed_tool_names"])
+        vis1, calls1 = tc_parser.feed(answer_text)
+        vis2, calls2 = tc_parser.flush()
+        clean_text = vis1 + vis2
+        tool_calls = calls1 + calls2
+
         parts: list[dict[str, Any]] = []
         if prep["include_thoughts"] and thought_text:
             parts.append({"text": thought_text, "thought": True})
-        parts.append({"text": answer_text})
+        if clean_text or not tool_calls:
+            parts.append({"text": clean_text})
+        for tc in tool_calls:
+            parts.append({"functionCall": {"id": tc["id"], "name": tc["name"], "args": tc["arguments"]}})
 
         response_id = str(summary.get("responseId") or f"ga_{uuid.uuid4().hex[:16]}")
         payload = build_vertex_generate_response(
@@ -1578,6 +1757,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
 
         tracker = IncrementalFrameDeltaTracker()
         stop_filter = StopSequenceFilter(prep["stop_sequences"])
+        tc_parser = mb.StreamingToolCallParser(prep["tool_nonce"], prep["allowed_tool_names"])
         cancel_event = threading.Event()
         headers_committed = False
         first_array_item = True
@@ -1636,8 +1816,12 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             if text_delta:
                 filtered = stop_filter.push(text_delta)
                 if filtered:
-                    emitted_answer_parts.append(filtered)
-                    parts.append({"text": filtered})
+                    vis_delta, ready_calls = tc_parser.feed(filtered)
+                    if vis_delta:
+                        emitted_answer_parts.append(vis_delta)
+                        parts.append({"text": vis_delta})
+                    for tc in ready_calls:
+                        parts.append({"functionCall": {"id": tc["id"], "name": tc["name"], "args": tc["arguments"]}})
                 if stop_filter.stopped:
                     cancel_event.set()
             if parts:
@@ -1680,7 +1864,7 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
         if summary.get("responseId"):
             response_id = str(summary["responseId"])
 
-        tail_parts: list[str] = []
+        tail_raw_parts: list[str] = []
         if not stop_filter.stopped:
             summary_text = str(summary.get("text") or "")
             if summary_text:
@@ -1688,16 +1872,30 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                 if rem_delta:
                     filtered_rem = stop_filter.push(rem_delta)
                     if filtered_rem:
-                        tail_parts.append(filtered_rem)
+                        tail_raw_parts.append(filtered_rem)
             flushed = stop_filter.flush()
             if flushed:
-                tail_parts.append(flushed)
-            if not emitted_answer_parts and not tail_parts and summary_text and not stop_filter.stopped:
+                tail_raw_parts.append(flushed)
+            if not tracker.emitted_text and not tail_raw_parts and summary_text and not stop_filter.stopped:
                 sf2 = StopSequenceFilter(prep["stop_sequences"])
                 fallback_out = sf2.push(summary_text) + sf2.flush()
                 if fallback_out:
-                    tail_parts.append(fallback_out)
-        tail_text = "".join(tail_parts)
+                    tail_raw_parts.append(fallback_out)
+
+        tail_vis_parts: list[str] = []
+        tail_tool_calls: list[dict[str, Any]] = []
+        raw_tail_joined = "".join(tail_raw_parts)
+        if raw_tail_joined:
+            v1, c1 = tc_parser.feed(raw_tail_joined)
+            if v1:
+                tail_vis_parts.append(v1)
+            tail_tool_calls.extend(c1)
+        v2, c2 = tc_parser.flush()
+        if v2:
+            tail_vis_parts.append(v2)
+        tail_tool_calls.extend(c2)
+
+        tail_text = "".join(tail_vis_parts)
         if tail_text:
             emitted_answer_parts.append(tail_text)
 
@@ -1706,9 +1904,11 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
         final_parts: list[dict[str, Any]] = []
         if not headers_committed and prep["include_thoughts"] and full_thought:
             final_parts.append({"text": full_thought, "thought": True})
-        if tail_text or not headers_committed:
+        if tail_text or (not headers_committed and not tail_tool_calls):
             final_parts.append({"text": tail_text})
-        else:
+        for tc in tail_tool_calls:
+            final_parts.append({"functionCall": {"id": tc["id"], "name": tc["name"], "args": tc["arguments"]}})
+        if not final_parts:
             final_parts.append({"text": ""})
 
         finish_reason = "OTHER" if upstream_failed else "STOP"
@@ -1727,6 +1927,1086 @@ class VertexGatewayRequestHandler(http.server.BaseHTTPRequestHandler):
             if not sse:
                 self._write_http_chunk(b"\n]\n", use_chunked)
             if use_chunked:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return 499
+
+        if upstream_failed:
+            return map_upstream_error_to_vertex(result).http_code
+        return 200
+
+    def _prepare_compat_protocol_turn(
+        self,
+        protocol: str,
+        compile_fn: Callable[..., dict[str, Any]],
+        body: dict[str, Any],
+        cfg: dict[str, Any],
+        state: dict[str, Any],
+        cookie_str: str,
+    ) -> dict[str, Any]:
+        if not state.get("logged_in") and not cookie_str and not self.server.allow_unauth_upstream:
+            raise mb.ProtocolApiError(
+                protocol,
+                401,
+                "authentication_error",
+                "Gemini Agent backend is not logged in. Run `agx login` first.",
+            )
+        default_model = self.server.default_model or str(cfg.get("default_model") or "")
+        raw_model = str(body.get("model") or "")
+        bg3_model, mode_id, canonical_model, inferred_effort, _ = self._resolve_model_with_suffix(
+            raw_model, state, default_model
+        )
+        default_effort = self.server.default_effort or str(cfg.get("default_effort") or "")
+        header_effort = (self.headers.get("x-agx-effort") or "").strip()
+        plan = compile_fn(
+            body,
+            default_effort=default_effort,
+            header_effort=header_effort,
+            model_inferred_effort=inferred_effort,
+        )
+        transport, feature_mode, conv_id = self._resolve_transport_and_feature(
+            cfg, plan["effort"], protocol=protocol
+        )
+        return {
+            **plan,
+            "bg3_model": bg3_model,
+            "mode_id": mode_id or None,
+            "canonical_model": canonical_model,
+            "transport": transport,
+            "feature_mode": feature_mode,
+            "conversation_id": conv_id,
+        }
+
+    def _handle_openai_chat_completions(
+        self,
+        body: dict[str, Any],
+        cfg: dict[str, Any],
+        state: dict[str, Any],
+        cookie_str: str,
+    ) -> int:
+        prep = self._prepare_compat_protocol_turn(
+            "openai", mb.compile_openai_chat_to_prompt, body, cfg, state, cookie_str
+        )
+        chat_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        created_ts = int(time.time())
+        canonical_model = prep["canonical_model"]
+
+        if not prep["stream"]:
+            result = ga.stream_gemini_turn(
+                prep["prompt"],
+                state,
+                cookie_str,
+                model=prep["bg3_model"],
+                mode_id=prep["mode_id"],
+                effort=prep["effort"],
+                transport=prep["transport"],
+                feature_mode=prep["feature_mode"],
+                conversation_id=prep["conversation_id"],
+                timeout=self.server.upstream_timeout,
+                allow_unauth=self.server.allow_unauth_upstream,
+                persist_conversation=False,
+            )
+            if self._upstream_failed(result):
+                raise map_upstream_error_to_vertex(result)
+
+            summary = result["summary"]
+            if summary.get("responseId"):
+                chat_id = f"chatcmpl-{summary['responseId']}"
+            raw_answer = str(summary.get("text") or "")
+            if prep["stop_sequences"]:
+                sf = StopSequenceFilter(prep["stop_sequences"])
+                raw_answer = sf.push(raw_answer) + sf.flush()
+            thought_text = "\n".join(str(t) for t in (summary.get("thoughts") or []) if t)
+
+            tc_parser = mb.StreamingToolCallParser(prep["tool_nonce"], prep["allowed_tool_names"])
+            v1, c1 = tc_parser.feed(raw_answer)
+            v2, c2 = tc_parser.flush()
+            clean_text = v1 + v2
+            tool_calls = c1 + c2
+
+            msg_obj: dict[str, Any] = {
+                "role": "assistant",
+                "content": clean_text if (clean_text or not tool_calls) else None,
+            }
+            if prep["include_thoughts"] and thought_text:
+                msg_obj["reasoning_content"] = thought_text
+            if tool_calls:
+                msg_obj["tool_calls"] = [
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": tc["arguments_json"]},
+                    }
+                    for tc in tool_calls
+                ]
+
+            p_tok = estimate_tokens(prep["prompt"])
+            c_tok = estimate_tokens(clean_text) + sum(estimate_tokens(tc["arguments_json"]) for tc in tool_calls)
+            t_tok = estimate_tokens(thought_text) if thought_text else 0
+            payload = {
+                "id": chat_id,
+                "object": "chat.completion",
+                "created": created_ts,
+                "model": canonical_model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": msg_obj,
+                        "finish_reason": "tool_calls" if tool_calls else "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": p_tok,
+                    "completion_tokens": c_tok + t_tok,
+                    "total_tokens": p_tok + c_tok + t_tok,
+                    "completion_tokens_details": {"reasoning_tokens": t_tok},
+                },
+            }
+            self._send_json(200, payload)
+            return 200
+
+        # SSE 流式模式
+        use_chunked = self.request_version >= "HTTP/1.1"
+        tracker = IncrementalFrameDeltaTracker()
+        stop_filter = StopSequenceFilter(prep["stop_sequences"])
+        tc_parser = mb.StreamingToolCallParser(prep["tool_nonce"], prep["allowed_tool_names"])
+        cancel_event = threading.Event()
+        headers_committed = False
+        client_disconnected = False
+        emitted_answer_parts: list[str] = []
+        emitted_thought_parts: list[str] = []
+        next_tool_idx = 0
+
+        def _commit_headers_and_role() -> None:
+            nonlocal headers_committed
+            if headers_committed:
+                return
+            self.send_response(200)
+            self._add_cors_headers()
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            if use_chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            headers_committed = True
+            role_chunk = {
+                "id": chat_id,
+                "object": "chat.completion.chunk",
+                "created": created_ts,
+                "model": canonical_model,
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}],
+            }
+            enc = json.dumps(role_chunk, ensure_ascii=False, separators=(",", ":"))
+            self._write_http_chunk(f"data: {enc}\n\n".encode("utf-8"), use_chunked)
+
+        def _emit_delta(delta_obj: dict[str, Any], finish_reason: str | None = None) -> None:
+            nonlocal client_disconnected
+            if client_disconnected:
+                return
+            try:
+                _commit_headers_and_role()
+                chunk_payload = {
+                    "id": chat_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": canonical_model,
+                    "choices": [{"index": 0, "delta": delta_obj, "finish_reason": finish_reason}],
+                }
+                enc = json.dumps(chunk_payload, ensure_ascii=False, separators=(",", ":"))
+                self._write_http_chunk(f"data: {enc}\n\n".encode("utf-8"), use_chunked)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                client_disconnected = True
+                cancel_event.set()
+
+        def _emit_tool_calls(calls: list[dict[str, Any]]) -> None:
+            nonlocal next_tool_idx
+            for tc in calls:
+                _emit_delta({
+                    "tool_calls": [
+                        {
+                            "index": next_tool_idx,
+                            "id": tc["id"],
+                            "type": "function",
+                            "function": {"name": tc["name"], "arguments": tc["arguments_json"]},
+                        }
+                    ]
+                })
+                next_tool_idx += 1
+
+        def _on_frame(snap: dict[str, Any], _raw: dict[str, Any]) -> None:
+            if cancel_event.is_set():
+                return
+            thought_delta, text_delta = tracker.next_deltas(snap)
+            if thought_delta:
+                emitted_thought_parts.append(thought_delta)
+                if prep["include_thoughts"]:
+                    _emit_delta({"reasoning_content": thought_delta})
+            if text_delta:
+                filtered = stop_filter.push(text_delta)
+                if filtered:
+                    vis_delta, ready_calls = tc_parser.feed(filtered)
+                    if vis_delta:
+                        emitted_answer_parts.append(vis_delta)
+                        _emit_delta({"content": vis_delta})
+                    if ready_calls:
+                        _emit_tool_calls(ready_calls)
+                if stop_filter.stopped:
+                    cancel_event.set()
+
+        result = ga.stream_gemini_turn(
+            prep["prompt"],
+            state,
+            cookie_str,
+            model=prep["bg3_model"],
+            mode_id=prep["mode_id"],
+            effort=prep["effort"],
+            transport=prep["transport"],
+            feature_mode=prep["feature_mode"],
+            conversation_id=prep["conversation_id"],
+            timeout=self.server.upstream_timeout,
+            allow_unauth=self.server.allow_unauth_upstream,
+            persist_conversation=False,
+            on_frame=_on_frame,
+            cancel_event=cancel_event,
+        )
+
+        if client_disconnected:
+            self.close_connection = True
+            return 499
+
+        upstream_failed = self._upstream_failed(result) and not stop_filter.stopped
+        if not headers_committed and upstream_failed:
+            raise map_upstream_error_to_vertex(result)
+
+        summary = result.get("summary") or {}
+        if not headers_committed and prep["include_thoughts"]:
+            full_t = "\n".join(str(t) for t in (summary.get("thoughts") or []) if t)
+            if full_t:
+                emitted_thought_parts.append(full_t)
+                _emit_delta({"reasoning_content": full_t})
+
+        tail_raw: list[str] = []
+        if not stop_filter.stopped:
+            summary_text = str(summary.get("text") or "")
+            if summary_text:
+                _, rem_delta = tracker.next_deltas({"text": summary_text})
+                if rem_delta:
+                    f_rem = stop_filter.push(rem_delta)
+                    if f_rem:
+                        tail_raw.append(f_rem)
+            flushed = stop_filter.flush()
+            if flushed:
+                tail_raw.append(flushed)
+            if not tracker.emitted_text and not tail_raw and summary_text and not stop_filter.stopped:
+                sf2 = StopSequenceFilter(prep["stop_sequences"])
+                fb = sf2.push(summary_text) + sf2.flush()
+                if fb:
+                    tail_raw.append(fb)
+
+        raw_joined = "".join(tail_raw)
+        if raw_joined:
+            v1, c1 = tc_parser.feed(raw_joined)
+            if v1:
+                emitted_answer_parts.append(v1)
+                _emit_delta({"content": v1})
+            if c1:
+                _emit_tool_calls(c1)
+        v2, c2 = tc_parser.flush()
+        if v2:
+            emitted_answer_parts.append(v2)
+            _emit_delta({"content": v2})
+        if c2:
+            _emit_tool_calls(c2)
+
+        if upstream_failed:
+            v_err = map_upstream_error_to_vertex(result)
+            err_chunk = {
+                "error": {
+                    "message": v_err.message,
+                    "type": mb.map_http_code_to_error_type("openai", v_err.http_code),
+                    "param": None,
+                    "code": v_err.rpc_status.lower(),
+                }
+            }
+            try:
+                if not client_disconnected:
+                    enc_e = json.dumps(err_chunk, ensure_ascii=False, separators=(",", ":"))
+                    self._write_http_chunk(f"data: {enc_e}\n\n".encode("utf-8"), use_chunked)
+                    self._write_http_chunk(b"data: [DONE]\n\n", use_chunked)
+                    if use_chunked:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return 499
+            return v_err.http_code
+
+        finish_reason = "tool_calls" if tc_parser.all_calls else "stop"
+        _emit_delta({}, finish_reason=finish_reason)
+
+        if prep["include_usage"] and not client_disconnected:
+            p_tok = estimate_tokens(prep["prompt"])
+            c_tok = estimate_tokens("".join(emitted_answer_parts)) + sum(
+                estimate_tokens(tc["arguments_json"]) for tc in tc_parser.all_calls
+            )
+            t_tok = estimate_tokens("".join(emitted_thought_parts)) if emitted_thought_parts else 0
+            usage_chunk = {
+                "id": chat_id,
+                "object": "chat.completion.chunk",
+                "created": created_ts,
+                "model": canonical_model,
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": p_tok,
+                    "completion_tokens": c_tok + t_tok,
+                    "total_tokens": p_tok + c_tok + t_tok,
+                    "completion_tokens_details": {"reasoning_tokens": t_tok},
+                },
+            }
+            try:
+                enc_u = json.dumps(usage_chunk, ensure_ascii=False, separators=(",", ":"))
+                self._write_http_chunk(f"data: {enc_u}\n\n".encode("utf-8"), use_chunked)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                client_disconnected = True
+
+        try:
+            if not client_disconnected:
+                self._write_http_chunk(b"data: [DONE]\n\n", use_chunked)
+                if use_chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return 499
+
+        if upstream_failed:
+            return map_upstream_error_to_vertex(result).http_code
+        return 200
+
+    def _handle_openai_responses(
+        self,
+        body: dict[str, Any],
+        cfg: dict[str, Any],
+        state: dict[str, Any],
+        cookie_str: str,
+    ) -> int:
+        prep = self._prepare_compat_protocol_turn(
+            "openai", mb.compile_openai_responses_to_prompt, body, cfg, state, cookie_str
+        )
+        resp_id = f"resp_{uuid.uuid4().hex[:24]}"
+        created_ts = int(time.time())
+        canonical_model = prep["canonical_model"]
+
+        def _build_full_response_payload(
+            clean_text: str,
+            thought_text: str,
+            tool_calls: list[dict[str, Any]],
+            *,
+            rs_id: str = "",
+            msg_id: str = "",
+            fc_ids: list[str] | None = None,
+        ) -> dict[str, Any]:
+            output_items: list[dict[str, Any]] = []
+            if prep["include_thoughts"] and thought_text:
+                output_items.append({
+                    "id": rs_id or f"rs_{uuid.uuid4().hex[:20]}",
+                    "type": "reasoning",
+                    "summary": [{"type": "summary_text", "text": thought_text}],
+                })
+            if clean_text or not tool_calls:
+                output_items.append({
+                    "id": msg_id or f"msg_{uuid.uuid4().hex[:20]}",
+                    "type": "message",
+                    "status": "completed",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": clean_text, "annotations": []}],
+                })
+            for idx, tc in enumerate(tool_calls):
+                fid = (fc_ids[idx] if (fc_ids and idx < len(fc_ids)) else "") or f"fc_{uuid.uuid4().hex[:20]}"
+                output_items.append({
+                    "id": fid,
+                    "type": "function_call",
+                    "status": "completed",
+                    "call_id": tc["id"],
+                    "name": tc["name"],
+                    "arguments": tc["arguments_json"],
+                })
+            p_tok = estimate_tokens(prep["prompt"])
+            c_tok = estimate_tokens(clean_text) + sum(estimate_tokens(tc["arguments_json"]) for tc in tool_calls)
+            t_tok = estimate_tokens(thought_text) if thought_text else 0
+            return {
+                "id": resp_id,
+                "object": "response",
+                "created_at": created_ts,
+                "status": "completed",
+                "model": canonical_model,
+                "output": output_items,
+                "output_text": clean_text,
+                "usage": {
+                    "input_tokens": p_tok,
+                    "output_tokens": c_tok + t_tok,
+                    "total_tokens": p_tok + c_tok + t_tok,
+                    "output_tokens_details": {"reasoning_tokens": t_tok},
+                },
+            }
+
+        if not prep["stream"]:
+            result = ga.stream_gemini_turn(
+                prep["prompt"],
+                state,
+                cookie_str,
+                model=prep["bg3_model"],
+                mode_id=prep["mode_id"],
+                effort=prep["effort"],
+                transport=prep["transport"],
+                feature_mode=prep["feature_mode"],
+                conversation_id=prep["conversation_id"],
+                timeout=self.server.upstream_timeout,
+                allow_unauth=self.server.allow_unauth_upstream,
+                persist_conversation=False,
+            )
+            if self._upstream_failed(result):
+                raise map_upstream_error_to_vertex(result)
+            summary = result["summary"]
+            raw_answer = str(summary.get("text") or "")
+            matched_stop_seq: str | None = None
+            if prep["stop_sequences"]:
+                sf = StopSequenceFilter(prep["stop_sequences"])
+                raw_answer = sf.push(raw_answer) + sf.flush()
+                if sf.stopped:
+                    matched_stop_seq = sf.matched_sequence
+            thought_text = "\n".join(str(t) for t in (summary.get("thoughts") or []) if t)
+            tc_parser = mb.StreamingToolCallParser(prep["tool_nonce"], prep["allowed_tool_names"])
+            v1, c1 = tc_parser.feed(raw_answer)
+            v2, c2 = tc_parser.flush()
+            self._send_json(200, _build_full_response_payload(v1 + v2, thought_text, c1 + c2))
+            return 200
+
+        # OpenAI Responses SSE 流式模式
+        use_chunked = self.request_version >= "HTTP/1.1"
+        tracker = IncrementalFrameDeltaTracker()
+        stop_filter = StopSequenceFilter(prep["stop_sequences"])
+        tc_parser = mb.StreamingToolCallParser(prep["tool_nonce"], prep["allowed_tool_names"])
+        cancel_event = threading.Event()
+        headers_committed = False
+        client_disconnected = False
+        seq_num = 0
+        out_idx = 0
+        cur_rs_id = ""
+        rs_open = False
+        rs_idx = -1
+        cur_rs_parts: list[str] = []
+        cur_msg_id = ""
+        msg_open = False
+        msg_idx = -1
+        cur_msg_parts: list[str] = []
+        streamed_output_items: list[dict[str, Any]] = []
+        emitted_thought_parts: list[str] = []
+        emitted_answer_parts: list[str] = []
+
+        def _send_event(ev_type: str, payload: dict[str, Any]) -> None:
+            nonlocal headers_committed, client_disconnected, seq_num
+            if client_disconnected:
+                return
+            try:
+                if not headers_committed:
+                    self.send_response(200)
+                    self._add_cors_headers()
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("X-Accel-Buffering", "no")
+                    if use_chunked:
+                        self.send_header("Transfer-Encoding", "chunked")
+                    else:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    headers_committed = True
+                    base_resp = {
+                        "id": resp_id,
+                        "object": "response",
+                        "created_at": created_ts,
+                        "status": "in_progress",
+                        "model": canonical_model,
+                        "output": [],
+                    }
+                    for init_ev in ("response.created", "response.in_progress"):
+                        init_body = {"type": init_ev, "sequence_number": seq_num, "response": base_resp}
+                        seq_num += 1
+                        enc_i = json.dumps(init_body, ensure_ascii=False, separators=(",", ":"))
+                        self._write_http_chunk(f"event: {init_ev}\ndata: {enc_i}\n\n".encode("utf-8"), use_chunked)
+
+                event_obj = {"type": ev_type, "sequence_number": seq_num, **payload}
+                seq_num += 1
+                enc = json.dumps(event_obj, ensure_ascii=False, separators=(",", ":"))
+                self._write_http_chunk(f"event: {ev_type}\ndata: {enc}\n\n".encode("utf-8"), use_chunked)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                client_disconnected = True
+                cancel_event.set()
+
+        def _close_reasoning_if_open() -> None:
+            nonlocal rs_open
+            if not rs_open:
+                return
+            seg_t = "".join(cur_rs_parts)
+            done_item = {"id": cur_rs_id, "type": "reasoning", "summary": [{"type": "summary_text", "text": seg_t}]}
+            _send_event("response.reasoning_summary_text.done", {"item_id": cur_rs_id, "output_index": rs_idx, "summary_index": 0, "text": seg_t})
+            _send_event("response.reasoning_summary_part.done", {"item_id": cur_rs_id, "output_index": rs_idx, "summary_index": 0, "part": {"type": "summary_text", "text": seg_t}})
+            _send_event("response.output_item.done", {"output_index": rs_idx, "item": done_item})
+            streamed_output_items.append(done_item)
+            cur_rs_parts.clear()
+            rs_open = False
+
+        def _close_message_if_open() -> None:
+            nonlocal msg_open
+            if not msg_open:
+                return
+            seg_a = "".join(cur_msg_parts)
+            done_item = {"id": cur_msg_id, "type": "message", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": seg_a, "annotations": []}]}
+            _send_event("response.output_text.done", {"item_id": cur_msg_id, "output_index": msg_idx, "content_index": 0, "text": seg_a})
+            _send_event("response.content_part.done", {"item_id": cur_msg_id, "output_index": msg_idx, "content_index": 0, "part": {"type": "output_text", "text": seg_a, "annotations": []}})
+            _send_event("response.output_item.done", {"output_index": msg_idx, "item": done_item})
+            streamed_output_items.append(done_item)
+            cur_msg_parts.clear()
+            msg_open = False
+
+        def _emit_thought(delta_t: str) -> None:
+            nonlocal rs_open, rs_idx, out_idx, cur_rs_id
+            emitted_thought_parts.append(delta_t)
+            if not prep["include_thoughts"]:
+                return
+            _close_message_if_open()
+            if not rs_open:
+                cur_rs_id = f"rs_{uuid.uuid4().hex[:20]}"
+                rs_idx = out_idx
+                out_idx += 1
+                rs_open = True
+                cur_rs_parts.clear()
+                _send_event("response.output_item.added", {"output_index": rs_idx, "item": {"id": cur_rs_id, "type": "reasoning", "summary": []}})
+                _send_event("response.reasoning_summary_part.added", {"item_id": cur_rs_id, "output_index": rs_idx, "summary_index": 0, "part": {"type": "summary_text", "text": ""}})
+            cur_rs_parts.append(delta_t)
+            _send_event("response.reasoning_summary_text.delta", {"item_id": cur_rs_id, "output_index": rs_idx, "summary_index": 0, "delta": delta_t})
+
+        def _emit_text(delta_a: str) -> None:
+            nonlocal msg_open, msg_idx, out_idx, cur_msg_id
+            _close_reasoning_if_open()
+            emitted_answer_parts.append(delta_a)
+            if not msg_open:
+                cur_msg_id = f"msg_{uuid.uuid4().hex[:20]}"
+                msg_idx = out_idx
+                out_idx += 1
+                msg_open = True
+                cur_msg_parts.clear()
+                _send_event("response.output_item.added", {"output_index": msg_idx, "item": {"id": cur_msg_id, "type": "message", "status": "in_progress", "role": "assistant", "content": []}})
+                _send_event("response.content_part.added", {"item_id": cur_msg_id, "output_index": msg_idx, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}})
+            cur_msg_parts.append(delta_a)
+            _send_event("response.output_text.delta", {"item_id": cur_msg_id, "output_index": msg_idx, "content_index": 0, "delta": delta_a})
+
+        def _emit_fcalls(calls: list[dict[str, Any]]) -> None:
+            nonlocal out_idx
+            _close_reasoning_if_open()
+            _close_message_if_open()
+            for tc in calls:
+                fid = f"fc_{uuid.uuid4().hex[:20]}"
+                c_idx = out_idx
+                out_idx += 1
+                done_fc = {"id": fid, "type": "function_call", "status": "completed", "call_id": tc["id"], "name": tc["name"], "arguments": tc["arguments_json"]}
+                _send_event("response.output_item.added", {"output_index": c_idx, "item": {"id": fid, "type": "function_call", "status": "in_progress", "call_id": tc["id"], "name": tc["name"], "arguments": ""}})
+                _send_event("response.function_call_arguments.delta", {"item_id": fid, "output_index": c_idx, "delta": tc["arguments_json"]})
+                _send_event("response.function_call_arguments.done", {"item_id": fid, "output_index": c_idx, "arguments": tc["arguments_json"]})
+                _send_event("response.output_item.done", {"output_index": c_idx, "item": done_fc})
+                streamed_output_items.append(done_fc)
+
+        def _on_frame(snap: dict[str, Any], _raw: dict[str, Any]) -> None:
+            if cancel_event.is_set():
+                return
+            t_d, a_d = tracker.next_deltas(snap)
+            if t_d:
+                _emit_thought(t_d)
+            if a_d:
+                filtered = stop_filter.push(a_d)
+                if filtered:
+                    vis_d, r_calls = tc_parser.feed(filtered)
+                    if vis_d:
+                        _emit_text(vis_d)
+                    if r_calls:
+                        _emit_fcalls(r_calls)
+                if stop_filter.stopped:
+                    cancel_event.set()
+
+        result = ga.stream_gemini_turn(
+            prep["prompt"],
+            state,
+            cookie_str,
+            model=prep["bg3_model"],
+            mode_id=prep["mode_id"],
+            effort=prep["effort"],
+            transport=prep["transport"],
+            feature_mode=prep["feature_mode"],
+            conversation_id=prep["conversation_id"],
+            timeout=self.server.upstream_timeout,
+            allow_unauth=self.server.allow_unauth_upstream,
+            persist_conversation=False,
+            on_frame=_on_frame,
+            cancel_event=cancel_event,
+        )
+
+        if client_disconnected:
+            self.close_connection = True
+            return 499
+
+        upstream_failed = self._upstream_failed(result) and not stop_filter.stopped
+        if not headers_committed and upstream_failed:
+            raise map_upstream_error_to_vertex(result)
+
+        summary = result.get("summary") or {}
+        if not emitted_thought_parts and prep["include_thoughts"]:
+            ft = "\n".join(str(t) for t in (summary.get("thoughts") or []) if t)
+            if ft:
+                _emit_thought(ft)
+
+        tail_raw: list[str] = []
+        if not stop_filter.stopped:
+            summary_text = str(summary.get("text") or "")
+            if summary_text:
+                _, rem_delta = tracker.next_deltas({"text": summary_text})
+                if rem_delta:
+                    fr = stop_filter.push(rem_delta)
+                    if fr:
+                        tail_raw.append(fr)
+            fl = stop_filter.flush()
+            if fl:
+                tail_raw.append(fl)
+            if not tracker.emitted_text and not tail_raw and summary_text and not stop_filter.stopped:
+                sf2 = StopSequenceFilter(prep["stop_sequences"])
+                fb = sf2.push(summary_text) + sf2.flush()
+                if fb:
+                    tail_raw.append(fb)
+
+        rj = "".join(tail_raw)
+        if rj:
+            v1, c1 = tc_parser.feed(rj)
+            if v1:
+                _emit_text(v1)
+            if c1:
+                _emit_fcalls(c1)
+        v2, c2 = tc_parser.flush()
+        if v2:
+            _emit_text(v2)
+        if c2:
+            _emit_fcalls(c2)
+
+        if upstream_failed:
+            _close_reasoning_if_open()
+            _close_message_if_open()
+            v_err = map_upstream_error_to_vertex(result)
+            failed_resp = {
+                "id": resp_id,
+                "object": "response",
+                "created_at": created_ts,
+                "status": "failed",
+                "model": canonical_model,
+                "output": streamed_output_items,
+                "error": {
+                    "code": v_err.rpc_status.lower(),
+                    "message": v_err.message,
+                },
+            }
+            _send_event("response.failed", {"response": failed_resp})
+            try:
+                if not client_disconnected and use_chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return 499
+            return v_err.http_code
+
+        if not streamed_output_items and not msg_open and not tc_parser.all_calls:
+            _emit_text("")
+        _close_reasoning_if_open()
+        _close_message_if_open()
+
+        final_resp = _build_full_response_payload(
+            "".join(emitted_answer_parts),
+            "".join(emitted_thought_parts),
+            tc_parser.all_calls,
+        )
+        final_resp["output"] = streamed_output_items
+        _send_event("response.completed", {"response": final_resp})
+
+        try:
+            if not client_disconnected and use_chunked:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return 499
+
+        if upstream_failed:
+            return map_upstream_error_to_vertex(result).http_code
+        return 200
+
+    def _handle_anthropic_messages(
+        self,
+        body: dict[str, Any],
+        cfg: dict[str, Any],
+        state: dict[str, Any],
+        cookie_str: str,
+    ) -> int:
+        prep = self._prepare_compat_protocol_turn(
+            "anthropic", mb.compile_anthropic_messages_to_prompt, body, cfg, state, cookie_str
+        )
+        msg_id = f"msg_{uuid.uuid4().hex[:24]}"
+        canonical_model = prep["canonical_model"]
+        input_toks = estimate_tokens(prep["prompt"])
+
+        if not prep["stream"]:
+            result = ga.stream_gemini_turn(
+                prep["prompt"],
+                state,
+                cookie_str,
+                model=prep["bg3_model"],
+                mode_id=prep["mode_id"],
+                effort=prep["effort"],
+                transport=prep["transport"],
+                feature_mode=prep["feature_mode"],
+                conversation_id=prep["conversation_id"],
+                timeout=self.server.upstream_timeout,
+                allow_unauth=self.server.allow_unauth_upstream,
+                persist_conversation=False,
+            )
+            if self._upstream_failed(result):
+                raise map_upstream_error_to_vertex(result)
+
+            summary = result["summary"]
+            raw_answer = str(summary.get("text") or "")
+            matched_stop_seq: str | None = None
+            if prep["stop_sequences"]:
+                sf = StopSequenceFilter(prep["stop_sequences"])
+                raw_answer = sf.push(raw_answer) + sf.flush()
+                if sf.stopped:
+                    matched_stop_seq = sf.matched_sequence
+            thought_text = "\n".join(str(t) for t in (summary.get("thoughts") or []) if t)
+
+            tc_parser = mb.StreamingToolCallParser(prep["tool_nonce"], prep["allowed_tool_names"])
+            v1, c1 = tc_parser.feed(raw_answer)
+            v2, c2 = tc_parser.flush()
+            clean_text = v1 + v2
+            tool_calls = c1 + c2
+
+            content_blocks: list[dict[str, Any]] = []
+            if prep["include_thoughts"] and thought_text:
+                content_blocks.append({
+                    "type": "thinking",
+                    "thinking": thought_text,
+                    "signature": "agx-sig-v1",
+                })
+            if clean_text or not tool_calls:
+                content_blocks.append({"type": "text", "text": clean_text})
+            for tc in tool_calls:
+                content_blocks.append({
+                    "type": "tool_use",
+                    "id": tc["anthropic_id"],
+                    "name": tc["name"],
+                    "input": tc["arguments"],
+                })
+
+            out_toks = (
+                estimate_tokens(clean_text)
+                + (estimate_tokens(thought_text) if (prep["include_thoughts"] and thought_text) else 0)
+                + sum(estimate_tokens(tc["arguments_json"]) for tc in tool_calls)
+            )
+            payload = {
+                "id": msg_id,
+                "type": "message",
+                "role": "assistant",
+                "model": canonical_model,
+                "content": content_blocks,
+                "stop_reason": "tool_use" if tool_calls else ("stop_sequence" if matched_stop_seq else "end_turn"),
+                "stop_sequence": None if tool_calls else matched_stop_seq,
+                "usage": {
+                    "input_tokens": input_toks,
+                    "output_tokens": max(1, out_toks),
+                },
+            }
+            self._send_json(200, payload)
+            return 200
+
+        # Anthropic SSE 流式模式
+        use_chunked = self.request_version >= "HTTP/1.1"
+        tracker = IncrementalFrameDeltaTracker()
+        stop_filter = StopSequenceFilter(prep["stop_sequences"])
+        tc_parser = mb.StreamingToolCallParser(prep["tool_nonce"], prep["allowed_tool_names"])
+        cancel_event = threading.Event()
+        headers_committed = False
+        client_disconnected = False
+        next_block_idx = 0
+        active_block_type: str | None = None
+        active_block_idx: int = -1
+        emitted_thought_parts: list[str] = []
+        emitted_answer_parts: list[str] = []
+
+        def _write_sse_event(ev_name: str, obj: dict[str, Any]) -> None:
+            nonlocal headers_committed, client_disconnected
+            if client_disconnected:
+                return
+            try:
+                if not headers_committed:
+                    self.send_response(200)
+                    self._add_cors_headers()
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("X-Accel-Buffering", "no")
+                    if use_chunked:
+                        self.send_header("Transfer-Encoding", "chunked")
+                    else:
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    headers_committed = True
+                    msg_start = {
+                        "type": "message_start",
+                        "message": {
+                            "id": msg_id,
+                            "type": "message",
+                            "role": "assistant",
+                            "model": canonical_model,
+                            "content": [],
+                            "stop_reason": None,
+                            "stop_sequence": None,
+                            "usage": {"input_tokens": input_toks, "output_tokens": 1},
+                        },
+                    }
+                    enc_ms = json.dumps(msg_start, ensure_ascii=False, separators=(",", ":"))
+                    self._write_http_chunk(f"event: message_start\ndata: {enc_ms}\n\n".encode("utf-8"), use_chunked)
+                    self._write_http_chunk(b'event: ping\ndata: {"type":"ping"}\n\n', use_chunked)
+
+                enc = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+                self._write_http_chunk(f"event: {ev_name}\ndata: {enc}\n\n".encode("utf-8"), use_chunked)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                client_disconnected = True
+                cancel_event.set()
+
+        def _close_active_block() -> None:
+            nonlocal active_block_type, active_block_idx
+            if active_block_type is None:
+                return
+            if active_block_type == "thinking":
+                _write_sse_event(
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": active_block_idx,
+                        "delta": {"type": "signature_delta", "signature": "agx-sig-v1"},
+                    },
+                )
+            _write_sse_event("content_block_stop", {"type": "content_block_stop", "index": active_block_idx})
+            active_block_type = None
+            active_block_idx = -1
+
+        def _emit_thinking_delta(td: str) -> None:
+            nonlocal next_block_idx, active_block_type, active_block_idx
+            emitted_thought_parts.append(td)
+            if not prep["include_thoughts"]:
+                return
+            if active_block_type != "thinking":
+                _close_active_block()
+                active_block_idx = next_block_idx
+                next_block_idx += 1
+                active_block_type = "thinking"
+                _write_sse_event(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": active_block_idx,
+                        "content_block": {"type": "thinking", "thinking": ""},
+                    },
+                )
+            _write_sse_event(
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": active_block_idx,
+                    "delta": {"type": "thinking_delta", "thinking": td},
+                },
+            )
+
+        def _emit_text_delta(ad: str) -> None:
+            nonlocal next_block_idx, active_block_type, active_block_idx
+            emitted_answer_parts.append(ad)
+            if active_block_type != "text":
+                _close_active_block()
+                active_block_idx = next_block_idx
+                next_block_idx += 1
+                active_block_type = "text"
+                _write_sse_event(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": active_block_idx,
+                        "content_block": {"type": "text", "text": ""},
+                    },
+                )
+            _write_sse_event(
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": active_block_idx,
+                    "delta": {"type": "text_delta", "text": ad},
+                },
+            )
+
+        def _emit_tool_use_blocks(calls: list[dict[str, Any]]) -> None:
+            nonlocal next_block_idx
+            _close_active_block()
+            for tc in calls:
+                b_idx = next_block_idx
+                next_block_idx += 1
+                _write_sse_event(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": b_idx,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": tc["anthropic_id"],
+                            "name": tc["name"],
+                            "input": {},
+                        },
+                    },
+                )
+                _write_sse_event(
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": b_idx,
+                        "delta": {"type": "input_json_delta", "partial_json": tc["arguments_json"]},
+                    },
+                )
+                _write_sse_event("content_block_stop", {"type": "content_block_stop", "index": b_idx})
+
+        def _on_frame(snap: dict[str, Any], _raw: dict[str, Any]) -> None:
+            if cancel_event.is_set():
+                return
+            t_d, a_d = tracker.next_deltas(snap)
+            if t_d:
+                _emit_thinking_delta(t_d)
+            if a_d:
+                filtered = stop_filter.push(a_d)
+                if filtered:
+                    vis_d, r_calls = tc_parser.feed(filtered)
+                    if vis_d:
+                        _emit_text_delta(vis_d)
+                    if r_calls:
+                        _emit_tool_use_blocks(r_calls)
+                if stop_filter.stopped:
+                    cancel_event.set()
+
+        result = ga.stream_gemini_turn(
+            prep["prompt"],
+            state,
+            cookie_str,
+            model=prep["bg3_model"],
+            mode_id=prep["mode_id"],
+            effort=prep["effort"],
+            transport=prep["transport"],
+            feature_mode=prep["feature_mode"],
+            conversation_id=prep["conversation_id"],
+            timeout=self.server.upstream_timeout,
+            allow_unauth=self.server.allow_unauth_upstream,
+            persist_conversation=False,
+            on_frame=_on_frame,
+            cancel_event=cancel_event,
+        )
+
+        if client_disconnected:
+            self.close_connection = True
+            return 499
+
+        upstream_failed = self._upstream_failed(result) and not stop_filter.stopped
+        if not headers_committed and upstream_failed:
+            raise map_upstream_error_to_vertex(result)
+
+        summary = result.get("summary") or {}
+        if not emitted_thought_parts and prep["include_thoughts"]:
+            ft = "\n".join(str(t) for t in (summary.get("thoughts") or []) if t)
+            if ft:
+                _emit_thinking_delta(ft)
+
+        tail_raw: list[str] = []
+        if not stop_filter.stopped:
+            summary_text = str(summary.get("text") or "")
+            if summary_text:
+                _, rem_delta = tracker.next_deltas({"text": summary_text})
+                if rem_delta:
+                    fr = stop_filter.push(rem_delta)
+                    if fr:
+                        tail_raw.append(fr)
+            fl = stop_filter.flush()
+            if fl:
+                tail_raw.append(fl)
+            if not tracker.emitted_text and not tail_raw and summary_text and not stop_filter.stopped:
+                sf2 = StopSequenceFilter(prep["stop_sequences"])
+                fb = sf2.push(summary_text) + sf2.flush()
+                if fb:
+                    tail_raw.append(fb)
+
+        rj = "".join(tail_raw)
+        if rj:
+            v1, c1 = tc_parser.feed(rj)
+            if v1:
+                _emit_text_delta(v1)
+            if c1:
+                _emit_tool_use_blocks(c1)
+        v2, c2 = tc_parser.flush()
+        if v2:
+            _emit_text_delta(v2)
+        if c2:
+            _emit_tool_use_blocks(c2)
+
+        if upstream_failed:
+            _close_active_block()
+            v_err = map_upstream_error_to_vertex(result)
+            _write_sse_event(
+                "error",
+                {
+                    "type": "error",
+                    "error": {
+                        "type": mb.map_http_code_to_error_type("anthropic", v_err.http_code),
+                        "message": v_err.message,
+                    },
+                },
+            )
+            try:
+                if not client_disconnected and use_chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return 499
+            return v_err.http_code
+
+        if next_block_idx == 0:
+            _emit_text_delta("")
+        _close_active_block()
+
+        out_toks = (
+            estimate_tokens("".join(emitted_answer_parts))
+            + (estimate_tokens("".join(emitted_thought_parts)) if (prep["include_thoughts"] and emitted_thought_parts) else 0)
+            + sum(estimate_tokens(tc["arguments_json"]) for tc in tc_parser.all_calls)
+        )
+        matched_seq = None if tc_parser.all_calls else (stop_filter.matched_sequence if stop_filter.stopped else None)
+        stop_reason = "tool_use" if tc_parser.all_calls else ("stop_sequence" if matched_seq else "end_turn")
+        _write_sse_event(
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason, "stop_sequence": matched_seq},
+                "usage": {"output_tokens": max(1, out_toks)},
+            },
+        )
+        _write_sse_event("message_stop", {"type": "message_stop"})
+
+        try:
+            if not client_disconnected and use_chunked:
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -1784,6 +3064,13 @@ class VertexGatewayController:
             )
             bind_host = host if host is not None else str(cfg.get("host") or DEFAULT_GW_HOST)
             bind_port = int(port if port is not None else (cfg.get("port") or DEFAULT_GW_PORT))
+            if port is None and bind_port > 0:
+                disp_h = "127.0.0.1" if bind_host in ("0.0.0.0", "::", "") else bind_host
+                if probe_gateway_health(f"http://{disp_h}:{bind_port}", timeout=0.25) is None and not _is_tcp_port_bindable(bind_host, bind_port):
+                    alt_port = pick_free_gateway_port(bind_host, bind_port)
+                    if alt_port != bind_port:
+                        cfg, _, _ = ensure_gateway_config(port=alt_port)
+                        bind_port = alt_port
             store = _LiveRuntimeStore(cfg)
             srv = VertexThreadingHTTPServer(
                 (bind_host, bind_port),
@@ -1890,6 +3177,25 @@ def render_vertex_snippets(
     mdl = model.strip() or _pick_example_model(state or ga.load_state())
     blocks: list[str] = []
 
+    if lang in ("all", "openai"):
+        blocks.append(
+            "OpenAI 兼容接口 (Cursor / Cherry Studio / OpenCode / Codex `/model` 直选 - curl):\n"
+            f'curl -sS -N -X POST "{urls["openai_base_url"]}/chat/completions" \\\n'
+            f'  -H "Authorization: Bearer {key_display}" \\\n'
+            '  -H "Content-Type: application/json" \\\n'
+            f'  -d \'{{"model":"gemini-4-carbon-max","stream":true,"messages":[{{"role":"user","content":"你好，用一句话介绍自己"}}]}} \''
+        )
+
+    if lang in ("all", "anthropic"):
+        blocks.append(
+            "Anthropic 兼容接口 (Claude Code `/model` 直选 - curl):\n"
+            f'curl -sS -N -X POST "{urls["anthropic_base_url"]}/v1/messages" \\\n'
+            f'  -H "x-api-key: {key_display}" \\\n'
+            '  -H "anthropic-version: 2023-06-01" \\\n'
+            '  -H "Content-Type: application/json" \\\n'
+            f'  -d \'{{"model":"gemini-4-carbon-max","max_tokens":4096,"stream":true,"messages":[{{"role":"user","content":"你好"}}]}} \''
+        )
+
     if lang in ("all", "curl"):
         blocks.append(
             "Vertex AI REST (Project/Location 流式 SSE - curl):\n"
@@ -1968,13 +3274,14 @@ def _format_gateway_card_text(
     models = [m["baseModelId"] for m in build_vertex_model_catalog(st)[:6]]
     lines = [
         f"网关状态: {'运行中' if running else '未运行'} (bind={urls['bind_host']}:{urls['port']})",
-        f"Base URL (SDK):     {urls['base_url']}",
+        f"OpenAI Base URL:    {urls['openai_base_url']}  (Cursor / Cherry Studio / OpenCode / Codex 模型选择器)",
+        f"Anthropic Base URL: {urls['anthropic_base_url']}  (Claude Code `/model` 切换)",
+        f"Gemini / Vertex:    {urls['base_url']}  (Antigravity CLI `agx launch agy` / google-genai SDK)",
         f"Vertex Project URL: {urls['vertex_project_base']}",
-        f"Vertex Express URL: {urls['vertex_express_base']}",
         f"API Key:            {key_str}",
-        f"支持鉴权方式:        x-goog-api-key 头 | ?key= 参数 | Authorization: Bearer <key>",
-        f"支持接口:           :generateContent | :streamGenerateContent(?alt=sse) | :countTokens | /models",
-        f"可用 Vertex 模型:    {', '.join(models)}",
+        f"支持鉴权方式:        Authorization: Bearer <key> | x-api-key | x-goog-api-key | ?key=",
+        f"支持协议接口:        /v1/models | /v1/chat/completions | /v1/responses | /v1/messages | :generateContent (+双向工具调用)",
+        f"主力选择器模型:      gemini-4-carbon-max, gemini-4-carbon, gemini-4-neon-xhigh, gemini-4-neon, gemini-4-hydrogen, {', '.join(models[:3])}",
         f"配置文件:           {_gw_config_file()} (0600) | {_gw_env_file()} (0600)",
     ]
     return "\n".join(lines)
@@ -2089,6 +3396,52 @@ def _cmd_gw_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _is_tcp_port_bindable(host: str, port: int) -> bool:
+    """无侵入探测本地 TCP 端口是否空闲可绑定（兼容 macOS 下对 0.0.0.0 已有监听的检测）。"""
+    p_int = int(port)
+    probe_targets: list[tuple[int, str]] = []
+    if ":" in host:
+        probe_targets.append((socket.AF_INET6, "::1" if host in ("::", "::1") else host))
+    else:
+        probe_targets.append((socket.AF_INET, "127.0.0.1" if host in ("", "0.0.0.0", "localhost") else host))
+        if host in ("", "0.0.0.0", "localhost"):
+            probe_targets.append((socket.AF_INET6, "::1"))
+
+    for fam_p, addr_p in probe_targets:
+        sp = socket.socket(fam_p, socket.SOCK_STREAM)
+        try:
+            sp.settimeout(0.15)
+            if sp.connect_ex((addr_p, p_int)) == 0:
+                return False
+        except OSError:
+            pass
+        finally:
+            sp.close()
+
+    bind_h = "127.0.0.1" if host in ("", "localhost") else host
+    fam = socket.AF_INET6 if ":" in bind_h else socket.AF_INET
+    s = socket.socket(fam, socket.SOCK_STREAM)
+    try:
+        s.bind((bind_h, p_int))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def pick_free_gateway_port(host: str, preferred: int = DEFAULT_GW_PORT) -> int:
+    """当默认端口被非 agx 进程（如 SSH 隧道）占用时，自动挑选邻近空闲端口（避开 18088 MCP 端口）。"""
+    candidates = [preferred] + [p for p in range(18081, 18100) if p not in (preferred, 18088)]
+    for cand in candidates:
+        disp_h = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+        if probe_gateway_health(f"http://{disp_h}:{cand}", timeout=0.25) is not None:
+            return cand
+        if _is_tcp_port_bindable(host, cand):
+            return cand
+    return preferred
+
+
 def _cmd_gw_start(args: argparse.Namespace) -> int:
     pal = ga.get_palette(args)
     if args.port is not None:
@@ -2113,6 +3466,15 @@ def _cmd_gw_start(args: argparse.Namespace) -> int:
     )
     bind_port = int(args.port) if args.port is not None else int(cfg["port"])
     urls = build_gateway_urls(cfg, actual_port=bind_port if bind_port > 0 else int(cfg["port"]))
+    if args.port is None and bind_port > 0:
+        if probe_gateway_health(urls["base_url"], timeout=0.3) is None and not _is_tcp_port_bindable(str(cfg["host"]), bind_port):
+            new_port = pick_free_gateway_port(str(cfg["host"]), bind_port)
+            if new_port != bind_port:
+                old_port = bind_port
+                cfg, _, _ = ensure_gateway_config(port=new_port)
+                bind_port = new_port
+                urls = build_gateway_urls(cfg, actual_port=bind_port)
+                print(pal.warn(f"提示: 端口 {old_port} 已被其它进程占用，网关已自动切换并保存可用端口 {bind_port}。"))
     if args.daemon:
         existing_pid = _read_pid_file()
         if existing_pid and _is_pid_alive(existing_pid) and probe_gateway_health(urls["base_url"]):
@@ -2438,8 +3800,8 @@ def register_gateway_subparser(
     add_color_fn(p_key)
     p_key.set_defaults(func=_cmd_gw_key)
 
-    p_snip = gw_sub.add_parser("snippet", aliases=["code"], help="生成 Vertex AI curl / Python / Node / env 调用代码")
-    p_snip.add_argument("--lang", choices=("all", "curl", "python", "node", "env"), default="all", help="代码语言类型")
+    p_snip = gw_sub.add_parser("snippet", aliases=["code"], help="生成 OpenAI / Anthropic / Vertex AI 调用代码")
+    p_snip.add_argument("--lang", choices=("all", "openai", "anthropic", "curl", "python", "node", "env"), default="all", help="代码或协议类型")
     p_snip.add_argument("-m", "--model", default="", help="示例使用的 Vertex 模型名")
     p_snip.add_argument("--show-secrets", action="store_true", help="示例中直接嵌入明文 API Key")
     add_color_fn(p_snip)

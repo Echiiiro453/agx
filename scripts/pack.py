@@ -27,6 +27,7 @@ MODULES = (
     "__main__.py",
     "agx_cli.py",
     "agx_fcntl_win.py",
+    "cdp_cookie.py",
     "chrome_cookie.py",
     "i18n.py",
     "i18n_catalog.py",

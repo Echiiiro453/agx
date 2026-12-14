@@ -6850,6 +6850,158 @@ EXACT_CATALOG: dict[str, dict[str, str]] = {
     "es": "Transporte:",
     "fr": "Transport :",
     "de": "Transport:"
+  },
+  "未找到本机 Brave/Chrome/Edge/Chromium 浏览器，无法进行 CDP 续期。": {
+    "en": "No local Brave/Chrome/Edge/Chromium browser found; CDP renewal is unavailable.",
+    "ja": "ローカルの Brave/Chrome/Edge/Chromium ブラウザが見つからず、CDP 更新を実行できません。",
+    "ko": "로컬 Brave/Chrome/Edge/Chromium 브라우저를 찾을 수 없어 CDP 갱신을 수행할 수 없습니다.",
+    "es": "No se encontró ningún navegador Brave/Chrome/Edge/Chromium local; no se puede renovar por CDP.",
+    "fr": "Aucun navigateur Brave/Chrome/Edge/Chromium local trouvé ; renouvellement CDP impossible.",
+    "de": "Kein lokaler Brave/Chrome/Edge/Chromium-Browser gefunden; CDP-Erneuerung nicht möglich."
+  },
+  "WebSocket 握手中断": {
+    "en": "WebSocket handshake interrupted",
+    "ja": "WebSocket ハンドシェイクが中断されました",
+    "ko": "WebSocket 핸드셰이크가 중단되었습니다",
+    "es": "Handshake de WebSocket interrumpido",
+    "fr": "Poignée de main WebSocket interrompue",
+    "de": "WebSocket-Handshake unterbrochen"
+  },
+  "WebSocket 连接关闭": {
+    "en": "WebSocket connection closed",
+    "ja": "WebSocket 接続が切断されました",
+    "ko": "WebSocket 연결이 닫혔습니다",
+    "es": "Conexión WebSocket cerrada",
+    "fr": "Connexion WebSocket fermée",
+    "de": "WebSocket-Verbindung geschlossen"
+  },
+  "CDP WebSocket 连接关闭": {
+    "en": "CDP WebSocket connection closed",
+    "ja": "CDP WebSocket 接続が切断されました",
+    "ko": "CDP WebSocket 연결이 닫혔습니다",
+    "es": "Conexión WebSocket de CDP cerrada",
+    "fr": "Connexion WebSocket CDP fermée",
+    "de": "CDP-WebSocket-Verbindung geschlossen"
+  },
+  "已通过 CDP 续期 Google 会话：后续 Cookie 轮换过期将后台自动重连。": {
+    "en": "Google session renewed via CDP: future cookie-rotation expiries will reconnect automatically in the background.",
+    "ja": "CDP 経由で Google セッションを更新しました。以後の Cookie ローテーション失効時はバックグラウンドで自動再接続します。",
+    "ko": "CDP를 통해 Google 세션을 갱신했습니다. 이후 쿠키 로테이션 만료 시 백그라운드에서 자동으로 재연결됩니다.",
+    "es": "Sesión de Google renovada por CDP: las futuras expiraciones por rotación de cookies se reconectarán automáticamente en segundo plano.",
+    "fr": "Session Google renouvelée via CDP : les futures expirations de rotation de cookies se reconnecteront automatiquement en arrière-plan.",
+    "de": "Google-Sitzung per CDP erneuert: künftige Cookie-Rotationsabläufe verbinden sich automatisch im Hintergrund neu."
+  },
+  "等待登录超时（5 分钟）。": {
+    "en": "Timed out waiting for login (5 minutes).",
+    "ja": "ログイン待機がタイムアウトしました（5 分）。",
+    "ko": "로그인 대기가 시간 초과되었습니다(5분).",
+    "es": "Tiempo de espera agotado esperando el inicio de sesión (5 minutos).",
+    "fr": "Délai dépassé en attendant la connexion (5 minutes).",
+    "de": "Zeitüberschreitung beim Warten auf die Anmeldung (5 Minuten)."
+  },
+  "浏览器窗口已被关闭，中止等待。": {
+    "en": "Browser window was closed; aborting wait.",
+    "ja": "ブラウザウィンドウが閉じられたため、待機を中止します。",
+    "ko": "브라우저 창이 닫혀 대기를 중단합니다.",
+    "es": "Se cerró la ventana del navegador; se aborta la espera.",
+    "fr": "La fenêtre du navigateur a été fermée ; attente interrompue.",
+    "de": "Browserfenster wurde geschlossen; Warten abgebrochen."
+  },
+  "正在通过 DevTools/CDP 无头续期专用 Profile 的 Google 会话 (仅读写 .google.com 白名单键)...": {
+    "en": "Renewing the dedicated-profile Google session headlessly via DevTools/CDP (only .google.com whitelist keys are read/written)...",
+    "ja": "DevTools/CDP 経由で専用プロファイルの Google セッションをヘッドレス更新中（.google.com ホワイトリストのキーのみ読み書き）...",
+    "ko": "DevTools/CDPを 통해 전용 프로파일의 Google 세션을 헤드리스로 갱신 중 (.google.com 화이트리스트 키만 읽기/쓰기)...",
+    "es": "Renovando sin ventana la sesión de Google del perfil dedicado vía DevTools/CDP (solo se leen/escriben claves de la lista blanca .google.com)...",
+    "fr": "Renouvellement sans interface de la session Google du profil dédié via DevTools/CDP (seules les clés autorisées .google.com sont lues/écrites)...",
+    "de": "Erneuere die Google-Sitzung des dedizierten Profils headless über DevTools/CDP (es werden nur .google.com-Whitelist-Schlüssel gelesen/geschrieben)..."
+  },
+  "检测到 CDP 专用 Profile，正在通过 DevTools/CDP 无头续期 Google 会话 (仅读写 .google.com 白名单键)...": {
+    "en": "CDP dedicated profile detected; renewing the Google session headlessly via DevTools/CDP (only .google.com whitelist keys are read/written)...",
+    "ja": "CDP 専用プロファイルを検出しました。DevTools/CDP 経由で Google セッションをヘッドレス更新中（.google.com ホワイトリストのキーのみ読み書き）...",
+    "ko": "CDP 전용 프로파일을 감지했습니다. DevTools/CDP를 통해 Google 세션을 헤드리스로 갱신 중 (.google.com 화이트리스트 키만 읽기/쓰기)...",
+    "es": "Perfil dedicado CDP detectado; renovando la sesión de Google sin ventana vía DevTools/CDP (solo claves de la lista blanca .google.com)...",
+    "fr": "Profil dédié CDP détecté ; renouvellement de la session Google sans interface via DevTools/CDP (seules les clés autorisées .google.com)...",
+    "de": "CDP-Dedicated-Profil erkannt; erneuere die Google-Sitzung headless über DevTools/CDP (nur .google.com-Whitelist-Schlüssel)..."
+  },
+  "CDP 专用 Profile 会话无效，回退至剪贴板 Copy as cURL 导入模式...": {
+    "en": "CDP dedicated-profile session is invalid; falling back to clipboard Copy-as-cURL import...",
+    "ja": "CDP 専用プロファイルのセッションが無効なため、クリップボード Copy as cURL インポートへフォールバックします...",
+    "ko": "CDP 전용 프로파일 세션이 유효하지 않아 클립보드 Copy as cURL 가져오기로 대체합니다...",
+    "es": "La sesión del perfil dedicado CDP no es válida; se recurre a la importación por portapapeles Copy as cURL...",
+    "fr": "La session du profil dédié CDP est invalide ; retour à l'importation par presse-papiers Copy as cURL...",
+    "de": "CDP-Dedicated-Profil-Sitzung ist ungültig; Rückfall auf den Import über die Zwischenablage (Copy as cURL)..."
+  },
+  "CDP 浏览器进程已提前退出。": {
+    "en": "CDP browser process exited prematurely.",
+    "ja": "CDP ブラウザプロセスが途中で終了しました。",
+    "ko": "CDP 브라우저 프로세스가 중간에 종료되었습니다.",
+    "es": "El proceso del navegador CDP terminó antes de tiempo.",
+    "fr": "Le processus navigateur CDP s'est arrêté prématurément.",
+    "de": "Der CDP-Browserprozess wurde vorzeitig beendet."
+  },
+  "CDP 浏览器进程启动失败（未输出 DevTools 监听信息即退出；可能是同 Profile 的浏览器实例已在运行）。": {
+    "en": "CDP browser process failed to start (it exited before printing the DevTools listening line; another browser instance with the same profile may already be running).",
+    "ja": "CDP ブラウザプロセスの起動に失敗しました（DevTools リッスン行を出力する前に終了。同じプロファイルの別インスタンスが起動中の可能性があります）。",
+    "ko": "CDP 브라우저 프로세스 시작 실패(DevTools 수신 줄을 출력하기 전에 종료됨. 동일 프로파일의 다른 인스턴스가 이미 실행 중일 수 있음).",
+    "es": "El proceso del navegador CDP no arrancó (terminó antes de imprimir la línea de escucha de DevTools; puede que otra instancia con el mismo perfil ya esté en ejecución).",
+    "fr": "Le processus navigateur CDP n'a pas démarré (il s'est arrêté avant d'afficher la ligne d'écoute DevTools ; une autre instance avec le même profil est peut-être déjà en cours).",
+    "de": "CDP-Browserprozess konnte nicht gestartet werden (endete vor der Ausgabe der DevTools-Lauschzeile; evtl. läuft bereits eine andere Instanz mit demselben Profil)."
+  },
+  "CDP 端口未就绪。": {
+    "en": "CDP port is not ready.",
+    "ja": "CDP ポートが準備できていません。",
+    "ko": "CDP 포트가 준비되지 않았습니다.",
+    "es": "El puerto CDP no está listo.",
+    "fr": "Le port CDP n'est pas prêt.",
+    "de": "CDP-Port ist nicht bereit."
+  },
+  "通过 DevTools/CDP 无头续期专用 Profile 的 Google 会话（Windows App-Bound Encryption 无法扫描本地浏览器时的推荐路径；临时随机端口 + 端点鉴别，也适用于任何平台的任何 Chromium 内核浏览器）": {
+    "en": "Renew the dedicated-profile Google session headlessly via DevTools/CDP (recommended on Windows where App-Bound Encryption blocks local browser scanning; ephemeral random port + endpoint verification; works with any Chromium-family browser on any platform)",
+    "ja": "DevTools/CDP 経由で専用プロファイルの Google セッションをヘッドレス更新（Windows の App-Bound Encryption でローカルブラウザのスキャンができない場合の推奨パス。一時ランダムポート + エンドポイント検証。どのプラットフォームの Chromium 系ブラウザでも利用可能）",
+    "ko": "DevTools/CDP를 통해 전용 프로파일의 Google 세션을 헤드리스로 갱신 (Windows의 App-Bound Encryption으로 로컬 브라우저 스캔이 불가능할 때 권장 경로. 임시 무작위 포트 + 엔드포인트 검증. 모든 플랫폼의 Chromium 계열 브라우저에서 사용 가능)",
+    "es": "Renueva sin ventana la sesión de Google del perfil dedicado vía DevTools/CDP (ruta recomendada en Windows, donde App-Bound Encryption impide escanear el navegador local; puerto aleatorio efímero + verificación de endpoint; funciona con cualquier navegador Chromium en cualquier plataforma)",
+    "fr": "Renouvelle sans interface la session Google du profil dédié via DevTools/CDP (voie recommandée sous Windows où l'App-Bound Encryption empêche le scan local du navigateur ; port aléatoire éphémère + vérification du point de terminaison ; compatible avec tout navigateur Chromium sur toute plateforme)",
+    "de": "Erneuert die Google-Sitzung des dedizierten Profils headless über DevTools/CDP (empfohlen unter Windows, wo App-Bound Encryption das lokale Scannen blockiert; flüchtiger Zufallsport + Endpunkt-Verifizierung; funktioniert mit jedem Chromium-Browser auf jeder Plattform)"
+  },
+  "打开专用 Profile 浏览器窗口完成首次 Google 登录（登录后自动采集，无需剪贴板；Chromium M136+ 要求专用 Profile 才能开启调试端口）": {
+    "en": "Open the dedicated-profile browser window for the initial Google login (auto-harvest after sign-in, no clipboard needed; Chromium M136+ requires a dedicated profile to enable the debug port)",
+    "ja": "初回の Google ログインのため専用プロファイルのブラウザウィンドウを開く（ログイン後に自動採集、クリップボード不要。Chromium M136+ ではデバッグポート有効化に専用プロファイルが必要）",
+    "ko": "최초 Google 로그인을 위해 전용 프로파일 브라우저 창을 엽니다 (로그인 후 자동 수집, 클립보드 불필요. Chromium M136+는 디버그 포트 활성화에 전용 프로파일 필요)",
+    "es": "Abre la ventana del navegador con perfil dedicado para el primer inicio de sesión en Google (recolección automática después, sin portapapeles; Chromium M136+ exige un perfil dedicado para habilitar el puerto de depuración)",
+    "fr": "Ouvre la fenêtre du navigateur avec profil dédié pour la première connexion Google (collecte automatique ensuite, sans presse-papiers ; Chromium M136+ exige un profil dédié pour activer le port de débogage)",
+    "de": "Öffnet das dedizierte Profil-Browserfenster für die erste Google-Anmeldung (automatische Erfassung danach, ohne Zwischenablage; Chromium M136+ verlangt ein dediziertes Profil für den Debug-Port)"
+  },
+  "已打开专用 Profile 浏览器窗口（临时随机调试端口，仅监听 127.0.0.1），请在其中登录 Google 账号（完成后自动采集，最长等待 5 分钟）...": {
+    "en": "Dedicated-profile browser window opened (ephemeral random debug port, loopback 127.0.0.1 only); please sign in to your Google account inside it (auto-harvest when done, waiting up to 5 minutes)...",
+    "ja": "専用プロファイルのブラウザウィンドウを開きました（一時ランダムデバッグポート、127.0.0.1 のみリッスン）。その中で Google アカウントにログインしてください（完了後自動採集、最大 5 分待機）...",
+    "ko": "전용 프로파일 브라우저 창을 열었습니다(임시 무작위 디버그 포트, 127.0.0.1 전용 리스닝). 그 창에서 Google 계정에 로그인하세요(완료 후 자동 수집, 최대 5분 대기)...",
+    "es": "Ventana del navegador con perfil dedicado abierta (puerto de depuración aleatorio efímero, escucha solo en 127.0.0.1); inicia sesión en tu cuenta de Google dentro de ella (recolección automática al terminar, espera de hasta 5 minutos)...",
+    "fr": "Fenêtre du navigateur avec profil dédié ouverte (port de débogage aléatoire éphémère, écoute sur 127.0.0.1 uniquement) ; connectez-vous à votre compte Google dedans (collecte automatique une fois terminé, attente jusqu'à 5 minutes)...",
+    "de": "Dediziertes Profil-Browserfenster geöffnet (flüchtiger Zufalls-Debug-Port, lauscht nur auf 127.0.0.1); bitte melde dich darin mit deinem Google-Konto an (automatische Erfassung danach, Warten bis zu 5 Minuten)..."
+  },
+  "CDP 调试端口协商失败：未能从浏览器 stderr 获取 DevTools 监听端口。": {
+    "en": "CDP debug-port negotiation failed: could not obtain the DevTools listening port from the browser's stderr.",
+    "ja": "CDP デバッグポートのネゴシエーションに失敗しました。ブラウザの stderr から DevTools リッスンポートを取得できません。",
+    "ko": "CDP 디버그 포트 협상 실패: 브라우저 stderr에서 DevTools 수신 포트를 가져올 수 없습니다.",
+    "es": "Fallo en la negociación del puerto de depuración CDP: no se pudo obtener el puerto de escucha de DevTools desde el stderr del navegador.",
+    "fr": "Échec de la négociation du port de débogage CDP : impossible d'obtenir le port d'écoute DevTools depuis le stderr du navigateur.",
+    "de": "CDP-Debug-Port-Aushandlung fehlgeschlagen: der DevTools-Lauschport konnte nicht aus dem stderr des Browsers ermittelt werden."
+  },
+  "CDP 浏览器调试端口绑定了非 127.0.0.1 地址，已拒绝连接。": {
+    "en": "CDP browser debug port is bound to a non-127.0.0.1 address; connection refused.",
+    "ja": "CDP ブラウザのデバッグポートが 127.0.0.1 以外のアドレスにバインドされているため、接続を拒否しました。",
+    "ko": "CDP 브라우저 디버그 포트가 127.0.0.1이 아닌 주소에 바인딩되어 연결을 거부했습니다.",
+    "es": "El puerto de depuración del navegador CDP está ligado a una dirección que no es 127.0.0.1; conexión rechazada.",
+    "fr": "Le port de débogage du navigateur CDP est lié à une adresse autre que 127.0.0.1 ; connexion refusée.",
+    "de": "Der CDP-Browser-Debug-Port ist an eine Adresse anderes als 127.0.0.1 gebunden; Verbindung abgelehnt."
+  },
+  "[自动续期] 已刷新最新会话 Cookie（Chrome 扫描 / CDP 专用 Profile），正在自动重试...": {
+    "en": "[Auto-renew] Session cookie refreshed (Chrome scan / CDP dedicated profile); retrying automatically...",
+    "ja": "[自動更新] セッション Cookie を更新しました（Chrome スキャン / CDP 専用プロファイル）。自動再試行中...",
+    "ko": "[자동 갱신] 세션 쿠키를 갱신했습니다(Chrome 스캔 / CDP 전용 프로파일). 자동 재시도 중...",
+    "es": "[Renovación automática] Cookie de sesión actualizada (escaneo de Chrome / perfil dedicado CDP); reintentando automáticamente...",
+    "fr": "[Renouvellement auto] Cookie de session actualisé (scan Chrome / profil dédié CDP) ; nouvelle tentative automatique...",
+    "de": "[Auto-Erneuerung] Sitzungs-Cookie aktualisiert (Chrome-Scan / CDP-Dedicated-Profil); automatischer Wiederholungsversuch..."
   }
 }
 
@@ -10540,6 +10692,86 @@ TEMPLATE_CATALOG: dict[str, dict[str, str]] = {
     "es": "Buscar: {0}",
     "fr": "Rechercher : {0}",
     "de": "Suche: {0}"
+  },
+  "DevTools 端点鉴别失败：webSocketDebuggerUrl 非预期 ({0})。": {
+    "en": "DevTools endpoint verification failed: unexpected webSocketDebuggerUrl ({0}).",
+    "ja": "DevTools エンドポイントの検証に失敗しました。webSocketDebuggerUrl が期待と異なります ({0})。",
+    "ko": "DevTools 엔드포인트 검증 실패: webSocketDebuggerUrl이 예상과 다릅니다 ({0}).",
+    "es": "Verificación del endpoint DevTools fallida: webSocketDebuggerUrl inesperado ({0}).",
+    "fr": "Échec de la vérification du point de terminaison DevTools : webSocketDebuggerUrl inattendu ({0}).",
+    "de": "DevTools-Endpunkt-Verifizierung fehlgeschlagen: unerwartete webSocketDebuggerUrl ({0})."
+  },
+  "DevTools 端点鉴别失败：Browser 字段非 Chromium 家族 ({0})。": {
+    "en": "DevTools endpoint verification failed: Browser field is not Chromium-family ({0}).",
+    "ja": "DevTools エンドポイントの検証に失敗しました。Browser フィールドが Chromium 系ではありません ({0})。",
+    "ko": "DevTools 엔드포인트 검증 실패: Browser 필드가 Chromium 계열이 아닙니다 ({0}).",
+    "es": "Verificación del endpoint DevTools fallida: el campo Browser no es de la familia Chromium ({0}).",
+    "fr": "Échec de la vérification du point de terminaison DevTools : le champ Browser n'est pas de la famille Chromium ({0}).",
+    "de": "DevTools-Endpunkt-Verifizierung fehlgeschlagen: Browser-Feld gehört nicht zur Chromium-Familie ({0})."
+  },
+  "WebSocket 握手被拒绝: {0}": {
+    "en": "WebSocket handshake rejected: {0}",
+    "ja": "WebSocket ハンドシェイクが拒否されました: {0}",
+    "ko": "WebSocket 핸드셰이크가 거부되었습니다: {0}",
+    "es": "Handshake de WebSocket rechazado: {0}",
+    "fr": "Poignée de main WebSocket rejetée : {0}",
+    "de": "WebSocket-Handshake abgelehnt: {0}"
+  },
+  "WebSocket 帧长度超限 ({0} > {1})，已拒绝。": {
+    "en": "WebSocket frame length over limit ({0} > {1}); rejected.",
+    "ja": "WebSocket フレーム長が上限を超えました ({0} > {1})。拒否しました。",
+    "ko": "WebSocket 프레임 길이가 한도를 초과했습니다 ({0} > {1}). 거부되었습니다.",
+    "es": "Longitud de frame WebSocket por encima del límite ({0} > {1}); rechazada.",
+    "fr": "Longueur de trame WebSocket au-dessus de la limite ({0} > {1}) ; rejetée.",
+    "de": "WebSocket-Frame-Länge über dem Limit ({0} > {1}); abgelehnt."
+  },
+  "WebSocket 消息总长度超限 ({0} > {1})，已拒绝。": {
+    "en": "Total WebSocket message length over limit ({0} > {1}); rejected.",
+    "ja": "WebSocket メッセージの総長が上限を超えました ({0} > {1})。拒否しました。",
+    "ko": "WebSocket 메시지 총 길이가 한도를 초과했습니다 ({0} > {1}). 거부되었습니다.",
+    "es": "Longitud total del mensaje WebSocket por encima del límite ({0} > {1}); rechazada.",
+    "fr": "Longueur totale du message WebSocket au-dessus de la limite ({0} > {1}) ; rejetée.",
+    "de": "Gesamtlänge der WebSocket-Nachricht über dem Limit ({0} > {1}); abgelehnt."
+  },
+  "CDP 调用超时: {0}": {
+    "en": "CDP call timed out: {0}",
+    "ja": "CDP 呼び出しがタイムアウトしました: {0}",
+    "ko": "CDP 호출 시간 초과: {0}",
+    "es": "Tiempo de espera agotado en la llamada CDP: {0}",
+    "fr": "Délai dépassé pour l'appel CDP : {0}",
+    "de": "CDP-Aufruf zeitüberschritten: {0}"
+  },
+  "CDP 错误: {0}": {
+    "en": "CDP error: {0}",
+    "ja": "CDP エラー: {0}",
+    "ko": "CDP 오류: {0}",
+    "es": "Error de CDP: {0}",
+    "fr": "Erreur CDP : {0}",
+    "de": "CDP-Fehler: {0}"
+  },
+  "专用 Profile 中缺少核心 Google 会话键 ({0})：请先执行 `agx login --cdp-login` 完成一次登录。": {
+    "en": "Core Google session keys missing from the dedicated profile ({0}); run `agx login --cdp-login` once to sign in first.",
+    "ja": "専用プロファイルに必須の Google セッションキーがありません ({0})。先に `agx login --cdp-login` で一度ログインしてください。",
+    "ko": "전용 프로파일에 필수 Google 세션 키가 없습니다 ({0}). 먼저 `agx login --cdp-login`으로 한 번 로그인하세요.",
+    "es": "Faltan claves de sesión de Google imprescindibles en el perfil dedicado ({0}); ejecuta `agx login --cdp-login` una vez para iniciar sesión primero.",
+    "fr": "Clés de session Google essentielles manquantes dans le profil dédié ({0}) ; exécute d'abord `agx login --cdp-login` pour te connecter.",
+    "de": "Erforderliche Google-Sitzungsschlüssel fehlen im dedizierten Profil ({0}); führe zuerst einmal `agx login --cdp-login` aus, um dich anzumelden."
+  },
+  "检测到有效 Google 会话 ({0} 个键)，正在写回并同步...": {
+    "en": "Valid Google session detected ({0} keys); writing back and syncing...",
+    "ja": "有効な Google セッションを検出しました（{0} 個のキー）。書き戻しと同期を行っています...",
+    "ko": "유효한 Google 세션을 감지했습니다({0}개 키). 기록 중이며 동기화 중...",
+    "es": "Sesión de Google válida detectada ({0} claves); escribiéndola y sincronizando...",
+    "fr": "Session Google valide détectée ({0} clés) ; écriture et synchronisation en cours...",
+    "de": "Gültige Google-Sitzung erkannt ({0} Schlüssel); wird zurückgeschrieben und synchronisiert..."
+  },
+  "CDP 采集失败: {0}": {
+    "en": "CDP harvest failed: {0}",
+    "ja": "CDP 採集に失敗しました: {0}",
+    "ko": "CDP 수집 실패: {0}",
+    "es": "Fallo en la recolección CDP: {0}",
+    "fr": "Échec de la collecte CDP : {0}",
+    "de": "CDP-Erfassung fehlgeschlagen: {0}"
   }
 }
 
